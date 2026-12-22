@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { SLOTS, type Build, type Slot } from '../sim/parts';
 import type { Shot } from '../sim/game';
 import type { Target } from '../sim/targets';
-import { AXIS, buildCables, buildSlot, railLength, slugMesh, tierOf } from './gun';
+import { AXIS, buildCables, buildSlot, layout, railLength, slotKey, slugMesh, slugSize } from './gun';
 import { M, box, cyl, dispose } from './kit';
 import { buildTarget, type TargetModel } from './target';
 
@@ -29,7 +29,7 @@ export class Stage {
   private target: TargetModel | null = null;
   private targetDef: Target | null = null;
   private build: Build | null = null;
-  private selected: Slot = 'cap';
+  private selected: Slot | null = 'cap';
   private bits: Bit[] = [];
   private flash = new T.PointLight('#ffd9a0', 0, 40, 1.4);
   private arc: T.Line;
@@ -108,16 +108,17 @@ export class Stage {
     });
   }
   private sun: T.DirectionalLight;
+  private pad = new T.Group();
 
   private scenery() {
     const ground = new T.Mesh(new T.CircleGeometry(230, 48).rotateX(-Math.PI / 2), new T.MeshStandardMaterial({ color: '#dcb482', roughness: 1 }));
     ground.receiveShadow = true;
     ground.position.y = -0.21;
-    const pad = box([11, 0.2, 6.4], M.concrete, [0, -0.1, 0]);
-    this.scene.add(ground, pad, box([11.3, 0.12, 6.7], M.concreteDark, [0, -0.15, 0]));
+    this.pad.add(box([1, 0.2, 1], M.concrete, [0, -0.1, 0]), box([1, 0.12, 1], M.concreteDark, [0, -0.15, 0]));
+    this.scene.add(ground, this.pad);
     // 靶道標記
-    for (let i = 0; i < 9; i++) this.scene.add(box([1.6, 0.02, 0.16], M.cream, [8 + i * 4, -0.19, 0]));
-    for (let i = 1; i < 8; i++) this.scene.add(box([0.12, 1.1, 0.12], i % 2 ? M.red : M.cream, [6 + i * 5, 0.3, -4.2]));
+    for (let i = 0; i < 6; i++) this.scene.add(box([1.6, 0.02, 0.16], M.cream, [19 + i * 3.6, -0.19, 0]));
+    for (let i = 1; i < 8; i++) this.scene.add(box([0.12, 1.1, 0.12], i % 2 ? M.red : M.cream, [6 + i * 5, 0.3, -5.6]));
     const pad2 = cyl(6, 0.2, M.concrete, [TARGET_X + 2, -0.12, 0], 'y', 6, 28);
     pad2.scale.z = 0.7;
     this.scene.add(pad2);
@@ -153,13 +154,13 @@ export class Stage {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.orbit.maxDistance = 14 * this.wide();
+    this.orbit.maxDistance = 30 * this.wide();
     if (!this.update && !this.homing) this.frameHome(true);
   }
   /** 直向畫面要退後一點才裝得下 */
   private wide() { return Math.max(1, 1.75 / this.camera.aspect); }
   private homePose() {
-    const len = this.build ? railLength(this.build) : 2, cx = (len - 4.6) / 2, d = (9 + len * 0.55) * this.wide();
+    const at = this.build ? layout(this.build) : { left: -4, right: 2 }, cx = (at.left + at.right) / 2, d = (4.6 + (at.right - at.left) * 0.88) * this.wide();
     return { look: new T.Vector3(cx, 1.25, 0), pos: new T.Vector3(cx - d * 0.3, 0.95 + d * 0.2, d * 0.9) };
   }
   private frameHome(snap: boolean) {
@@ -171,30 +172,38 @@ export class Stage {
 
   setBuild(build: Build) {
     const prev = this.build;
-    this.build = { ...build };
-    const railChanged = !prev || prev.rail !== build.rail;
+    this.build = structuredClone(build);
     for (const { id } of SLOTS) {
-      const dependsOnRail = id === 'frame' || id === 'cooling';
-      if (prev && prev[id] === build[id] && !(railChanged && dependsOnRail)) continue;
+      if (prev && slotKey(prev, id) === slotKey(build, id)) continue;
       const old = this.slots.get(id);
       if (old) dispose(old);
       const g = buildSlot(id, build);
       this.slots.set(id, g);
       this.gun.add(g);
-      if (prev && prev[id] !== build[id]) this.pop = { o: g, t: 0 };
+      if (prev && prev.parts[id] !== build.parts[id]) this.pop = { o: g, t: 0 };
     }
     if (this.cables) dispose(this.cables);
     this.cables = buildCables(build);
     this.gun.add(this.cables);
-    if (railChanged && !this.update) this.frameHome(true);
+    const at = layout(build), was = prev && layout(prev), w = at.right - at.left + 2.4, d = at.back + at.front;
+    this.pad.position.set((at.left + at.right) / 2, 0, (at.front - at.back) / 2);
+    this.pad.children[0].scale.set(w, 1, d);
+    this.pad.children[1].scale.set(w + 0.3, 1, d + 0.3);
+    const s = this.sun.shadow.camera, half = Math.max(11, w / 2 + 3);
+    if (s.right !== half) { s.left = -half; s.right = half; s.updateProjectionMatrix(); }
+    // 支炮變大變細時重新取景；只調彈芯就不動鏡頭
+    if (!this.update && !this.homing && (!was || was.left !== at.left || was.right !== at.right)) {
+      if (was) { this.frameHome(false); this.homing = true; this.lookNow.copy(this.orbit.target); } else this.frameHome(true);
+    }
     this.select(this.selected);
   }
 
-  select(slot: Slot) {
+  select(slot: Slot | null) {
     this.selected = slot;
-    const g = this.slots.get(slot);
+    const g = slot && this.slots.get(slot);
     dispose(this.frame);
     this.frame = new T.Group();
+    this.frame.visible = !this.update;
     this.scene.add(this.frame);
     if (!g) return;
     g.updateWorldMatrix(true, true);
@@ -257,9 +266,9 @@ export class Stage {
     this.orbit.enabled = false;
     this.frame.visible = false;
     const { gun, hit, target } = shot, model = this.target!;
-    const tier = tierOf(shot.build, 'projectile'), scale = [1, 1, 1.15, 1.35][tier];
-    const size = [0, 0.17, 0.32, 0.7][tier] * scale; // 尖端到中心
-    const slug = slugMesh(tier);
+    const slugId = shot.build.parts.projectile!, scale = 1.15;
+    const size = (slugSize(slugId, shot.build.slug).len / 2) * scale; // 尖端到中心
+    const slug = slugMesh(slugId, shot.build.slug);
     slug.scale.setScalar(scale);
     this.slug = slug;
     this.scene.add(slug);
@@ -317,7 +326,7 @@ export class Stage {
         const k = clamp(t / 0.85), x0 = muzzle, x1 = TARGET_X - size - 0.02;
         slug.position.set(x0 + (x1 - x0) * k, AXIS, 0);
         this.trail.position.copy(slug.position);
-        this.trail.scale.set(2 + 7 * power, 0.6 + power, 0.6 + power);
+        this.trail.scale.set(2 + 7 * power, 0.5 + 0.6 * power, 0.5 + 0.6 * power);
         if (k < 0.62) {
           this.look.set(slug.position.x + 1.5, AXIS, 0);
           this.want.set(slug.position.x - 1.5, AXIS + 1.1, 5.4);
@@ -410,7 +419,7 @@ export class Stage {
       this.shakeAmt *= Math.exp(-dt * 7);
     }
     // 陰影跟着鏡頭焦點
-    const focus = this.update || this.homing ? this.lookNow.x : 0;
+    const focus = this.update || this.homing ? this.lookNow.x : this.orbit.target.x;
     this.sun.target.position.set(focus, 0, 0);
     this.sun.position.set(focus - 7, 13, 9);
 

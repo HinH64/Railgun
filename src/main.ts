@@ -1,8 +1,9 @@
 import * as audio from './audio';
 import { Stage } from './render/stage';
-import { bailout, buy, load, netPrice, newGame, repair, repairCost, resale, sell, shoot, targetOf, type GameState, type Shot } from './sim/game';
-import { PARTS, SLOTS, type Part, type Slot, type Stats } from './sim/parts';
-import { CHARGE_WINDOW, MAX_CHARGE, bottleneck, fireGun, hitTarget, slugMass, type GunResult } from './sim/physics';
+import { addBlock, addOne, bailout, buy, load, newGame, planBuy, removeOne, repair, repairCost, resale, sell, setSlug, shoot, targetOf, unitResale, type GameState, type Shot } from './sim/game';
+import { PART, PARTS, SLOT, SLOTS, baysTotal, baysUsed, countable, qtyOf, statsOf, tierOf, weightOf, type Part, type Slot } from './sim/parts';
+import { bottleneck, chargeRate, fireGun, hitTarget, impactSpeed, type GunResult } from './sim/physics';
+import { HEADLINE, STATS, kg, si, sig, type StatInfo } from './sim/statinfo';
 import { MATERIALS, TARGETS, totalMm } from './sim/targets';
 
 const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
@@ -11,41 +12,27 @@ const KEY = 'railgun.save.v1';
 const read = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
 const write = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* 私隱模式：不存檔照玩 */ } };
 
-let state: GameState = load(read(KEY));
-let slot: Slot = !state.build.cap ? 'cap' : !state.build.rail ? 'rail' : 'projectile';
+const saved = load(read(KEY));
+let state: GameState = saved.state;
+let slot: Slot = !state.build.parts.cap ? 'cap' : !state.build.parts.rail ? 'rail' : 'cap';
 let busy = false;
 let muted = read('railgun.mute') === '1';
 
 // ---------- 數字格式 ----------
 const money = (n: number) => '$' + Math.round(n).toLocaleString('en-US');
-const sig = (n: number, d = 3) => (n === 0 ? '0' : n >= 1000 ? Math.round(n).toLocaleString('en-US') : String(Number(n.toPrecision(d))));
-const si = (n: number, unit: string) => {
-  const [k, p] = n >= 1e9 ? [1e9, 'G'] : n >= 1e6 ? [1e6, 'M'] : n >= 1e3 ? [1e3, 'k'] : [1, ''];
-  return `${sig(n / k)} ${p}${unit}`;
-};
-const kg = (n: number) => (n < 1 ? `${sig(n * 1000)} g` : `${sig(n)} kg`);
 const mm = (n: number) => (n < 1 ? n.toFixed(2) : n < 100 ? n.toFixed(1) : Math.round(n).toString());
-
-const describe: { [S in Slot]: (s: Stats[S]) => [string, string][] } = {
-  power: (s) => [['功率', si(s.watts, 'W')], ['每炮最多', si(s.watts * CHARGE_WINDOW, 'J')]],
-  cap: (s) => [['儲電', si(s.energy, 'J')], ['電壓', si(s.volts, 'V')]],
-  shaper: (s) => [['電感', `${sig(s.inductance * 1e6)} µH`], ['內阻', `${sig(s.resistance * 1e3)} mΩ`]],
-  rail: (s) => [['長度', `${s.length} m`], ['推力係數', `${sig(s.gradient * 1e6)} µH/m`], ['耐熱', si(s.heatCap, 'J')]],
-  armature: (s) => [['電流上限', si(s.maxCurrent, 'A')], ['重量', kg(s.mass)], ['接觸電阻', `${sig(s.resistance * 1e3)} mΩ`]],
-  projectile: (s) => [['長度', `${sig(s.length * 1000)} mm`], ['重量', kg(slugMass(s))], ['密度', `${sig(s.density / 1000)} g/cm³`]],
-  frame: (s) => [['受力上限', si(s.maxForce, 'N')]],
-  cooling: (s) => [['耐熱倍率', `×${s.factor}`]],
-};
 
 // ---------- 小型 DOM 工具：只用 textContent ----------
 type Kid = Node | string | null | false;
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> & { css?: Record<string, string> } = {}, ...kids: Kid[]) {
   const { css, ...rest } = props;
-  const e = Object.assign(document.createElement(tag), rest);
+  const e: HTMLElementTagNameMap[K] = document.createElement(tag);
+  Object.assign(e, rest);
   for (const [k, v] of Object.entries(css ?? {})) e.style.setProperty(k, v);
   e.append(...kids.filter((x): x is Node | string => !!x));
   return e;
 }
+const press = (label: Kid, onclick: () => void, className = 'alt', disabled = false) => el('button', { className, disabled, onclick }, label);
 const pair = (k: string, v: Kid, cls = '') => el('div', { className: cls }, el('dt', {}, k), el('dd', {}, v));
 
 let toastTimer = 0;
@@ -78,13 +65,14 @@ function commit(next: GameState | null, sound?: () => void) {
 }
 
 // ---------- 畫面 ----------
+const simulate = (build = state.build, health = state.health) => fireGun(build, { health, heat: state.heat });
+
 function render() {
-  const gun = fireGun(state.build, 1, state.health);
+  const gun = simulate();
   $('money').textContent = money(state.money);
   renderTargets();
   renderGauges(gun);
   renderShop(gun);
-  $('hint').textContent = bottleneck(state.build, gun, state.health);
   $<HTMLButtonElement>('fire').disabled = !gun || busy;
   stage.select(slot);
   stage.setTarget(targetOf(state));
@@ -94,12 +82,12 @@ function renderTargets() {
   const nav = $('targets'), at = nav.scrollLeft;
   nav.replaceChildren(...TARGETS.map((t) => {
     const best = state.best[t.id] ?? 0;
-    const b = el('button', { title: t.note, onclick: () => { state = { ...state, target: t.id }; commit(state); } },
+    const b = el('button', { title: `${t.note}，${t.distance} m。${t.tip}`, onclick: () => { state = { ...state, target: t.id }; commit(state); } },
       el('b', {}, t.name),
-      el('span', {}, el('span', {}, t.shield ? '障壁' : `${mm(totalMm(t))} mm`), el('span', {}, money(t.bounty))),
+      el('span', {}, el('span', {}, t.shield ? '障壁' : `${Math.round(totalMm(t) * 10) / 10} mm`), el('span', {}, money(t.bounty))),
       el('i', { css: { '--p': `${best * 100}%` } }));
     b.setAttribute('aria-pressed', String(t.id === state.target));
-    b.setAttribute('aria-label', `${t.name}，${t.note}，賞金 ${money(t.bounty)}，最佳進度 ${Math.floor(best * 100)}%`);
+    b.setAttribute('aria-label', `${t.name}，${t.note}，距離 ${t.distance} 米，賞金 ${money(t.bounty)}，最佳進度 ${Math.floor(best * 100)}%`);
     return b;
   }));
   nav.scrollLeft = at;
@@ -114,6 +102,7 @@ function reach(gun: GunResult, build = state.build) {
 }
 
 function renderGauges(gun: GunResult | null) {
+  $('hint').textContent = bottleneck(state.build, gun, state.health);
   const gauge = (label: string, value: string, unit: string, p: number, tone = '') => {
     const g = pair(label, el('span', {}, value, ' ', el('small', {}, unit)), tone);
     g.append(el('i', { css: { '--p': `${p * 100}%` } }));
@@ -131,80 +120,220 @@ function renderGauges(gun: GunResult | null) {
 
 function renderShop(gun: GunResult | null) {
   $('slots').replaceChildren(...SLOTS.map((s) => {
-    const id = state.build[s.id], tier = PARTS.find((p) => p.id === id)?.tier ?? 0;
+    const id = state.build.parts[s.id], tier = tierOf(state.build, s.id), n = qtyOf(state.build, s.id);
     const b = el('button', { className: s.required && !id ? 'need' : '', onclick: () => { slot = s.id; render(); $('cards').scrollTop = 0; } },
-      s.name, el('b', {}, ...[1, 2, 3].map((n) => el('i', { className: n <= tier ? 'on' : '' }))));
+      s.name, n > 1 && el('em', {}, `×${n}`), el('b', {}, ...[1, 2, 3].map((k) => el('i', { className: k <= tier ? 'on' : '' }))));
     b.setAttribute('aria-pressed', String(s.id === slot));
-    b.setAttribute('aria-label', `${s.name}，${tier ? `第 ${tier} 級` : '未安裝'}`);
+    b.setAttribute('aria-label', `${s.name}，${id ? `${PART[id].name}${n > 1 ? ` ${n} ${s.unit}` : ''}` : '未安裝'}`);
     return b;
   }));
 
-  const info = SLOTS.find((s) => s.id === slot)!, current = state.build[slot];
+  const info = SLOT[slot], current = state.build.parts[slot];
   const cards: Kid[] = [el('p', {}, el('b', {}, info.name), info.job)];
+  if (countable(slot) || slot === 'frame') cards.push(bays());
+  if (countable(slot) && current) cards.push(stepper());
+  if (slot === 'projectile') cards.push(workshop());
   if (slot === 'rail' && current && state.health < 0.995) {
     const cost = repairCost(state);
-    cards.push(el('button', { className: 'alt', disabled: cost > state.money, onclick: () => commit(repair(state), audio.buyClick) }, `維修軌道至 100%：${money(cost)}`));
+    cards.push(press(`維修軌道至 100%：${money(cost)}`, () => commit(repair(state), audio.buyClick), 'alt', cost > state.money));
   }
-  for (const part of PARTS.filter((p) => p.slot === slot)) cards.push(card(part, gun));
+  // 現用級數排最前，之後是更高級，最後才是舊級
+  const mine = Math.max(1, tierOf(state.build, slot));
+  for (const tier of [1, 2, 3].sort((a, b) => Number(a < mine) - Number(b < mine) || a - b)) {
+    const parts = PARTS.filter((p) => p.slot === slot && p.tier === tier);
+    if (parts.length) cards.push(el('h2', {}, `第 ${tier} 級`), ...parts.map((p) => card(p, gun)));
+  }
   if (current && resale(state, slot) > 0) {
-    cards.push(el('button', { className: 'alt', onclick: () => commit(sell(state, slot), audio.buyClick) }, `拆走並賣回：+${money(resale(state, slot))}`));
+    const next = sell(state, slot);
+    cards.push(next
+      ? press(`全部拆走並賣回：+${money(resale(state, slot))}`, () => commit(next, audio.buyClick))
+      : press('先減少件數，才可拆走炮架', () => {}, 'alt', true));
   }
   $('cards').replaceChildren(...cards.filter((c): c is Node => !!c));
 }
 
+function bays() {
+  const used = baysUsed(state.build), total = baysTotal(state.build);
+  return el('div', { className: used >= total ? 'bays full' : 'bays' },
+    el('span', {}, `掛位 ${used} / ${total}`), el('i', { css: { '--p': `${(used / total) * 100}%` } }),
+    used >= total && el('small', {}, '已滿。換掛位多的炮架，或拆走其他件。'));
+}
+
+/** 數量加減：每加一件都要付錢 */
+function stepper() {
+  const n = qtyOf(state.build, slot), { unit } = SLOT[slot], part = PART[state.build.parts[slot]!], block = addBlock(state, slot);
+  const step = (sign: string, note: string, next: () => GameState | null, off: boolean, id: string) => {
+    const b = el('button', { id, disabled: off, onclick: () => { commit(next(), audio.buyClick); $(id).focus({ preventScroll: true }); } }, el('b', {}, sign), el('small', {}, note));
+    b.setAttribute('aria-label', `${sign === '＋' ? '加' : '減'}一${unit}，${note}`);
+    return b;
+  };
+  const price = part.price ? money(part.price) : '免費';
+  return el('div', { className: 'stepper' },
+    step('−', n > 1 ? `退 ${money(unitResale(state, slot))}` : '最少 1', () => removeOne(state, slot), n <= 1, 'less'),
+    el('div', {}, el('b', {}, String(n), el('span', {}, ` ${unit}`)), el('small', {}, part.name)),
+    step('＋', block === 'bays' ? '掛位已滿' : block === 'money' ? `欠 ${money(part.price - state.money)}` : price, () => addOne(state, slot), !!block, 'more'));
+}
+
+/** 彈芯工房：長度和直徑免費調校 */
+function workshop() {
+  const m = statsOf(state.build, 'projectile')!, note = el('p', {});
+  const paint = () => {
+    const g = simulate();
+    renderGauges(g);
+    note.textContent = g ? `重 ${kg(g.slugMass)}，受力是折斷上限的 ${Math.round(g.slugLoad * 100)}%${g.slugLoad > 1 ? '，會斷' : ''}` : '';
+    note.className = g && g.slugLoad > 1 ? 'down' : '';
+  };
+  const slider = (label: string, key: 'length' | 'diameter', [lo, hi]: [number, number]) => {
+    const out = el('output', {}), show = () => { out.textContent = `${sig(state.build.slug[key] * 1000)} mm`; };
+    const input = el('input', { type: 'range', min: '0', max: '100', step: '0.5', disabled: lo === hi });
+    // 對數刻度，短的一端也容易調
+    input.value = String(lo === hi ? 0 : (Math.log(state.build.slug[key] / lo) / Math.log(hi / lo)) * 100);
+    input.addEventListener('input', () => {
+      state = setSlug(state, { ...state.build.slug, [key]: lo * (hi / lo) ** (Number(input.value) / 100) });
+      stage.setBuild(state.build);
+      show();
+      paint();
+    });
+    input.addEventListener('change', () => commit(state));
+    show();
+    const row = el('label', {}, el('span', {}, label, out));
+    row.append(input);
+    return row;
+  };
+  const box = el('div', { className: 'workshop' }, slider('長度', 'length', m.lengths), slider('直徑', 'diameter', m.diameters), note);
+  paint();
+  return box;
+}
+
+type Row = StatInfo & { format: (v: unknown) => string };
+const rowsOf = (s: Slot) => STATS[s] as unknown as Row[];
+const statOf = (p: Part | null, key: string) => (p ? (p.stats as unknown as Record<string, number>)[key] : undefined);
+
+/** 價錢按鈕：數量會盡量保留，所以按總價顯示 */
+function buyButton(part: Part, verb = '', after?: () => void) {
+  const p = planBuy(state, part), own = state.build.parts[part.slot] === part.id;
+  const cost = 'cost' in p ? p.cost : 0, want = countable(part.slot) ? qtyOf(state.build, part.slot) : 1;
+  const label = own ? '使用中' : p.n ? (cost < 0 ? `${verb && '換上，'}退 ${money(-cost)}` : `${verb}${cost === 0 ? '免費' : money(cost)}`) : 'reason' in p && p.reason === 'bays' ? '掛位不足' : `欠 ${money('short' in p ? p.short : 0)}`;
+  const count = !own && countable(part.slot) && p.n > 0 && (p.n > 1 || want > 1) ? `${p.n} ${SLOT[part.slot].unit}${p.n < want ? '（減量）' : ''}` : '';
+  const b = press(label, () => { commit(buy(state, part), audio.buyClick); after?.(); }, cost < 0 ? 'buy back' : 'buy', own || !p.n);
+  if (count) b.append(el('small', {}, count));
+  b.setAttribute('aria-label', `${part.name}：${label}${count}`);
+  return b;
+}
+
 function card(part: Part, gun: GunResult | null) {
-  const own = state.build[part.slot] === part.id, net = netPrice(state, part);
-  const rows = (describe[part.slot] as (s: Stats[Slot]) => [string, string][])(part.stats);
-  const label = own ? '使用中' : net > state.money ? `欠 ${money(net - state.money)}` : net < 0 ? `退 ${money(-net)}` : net === 0 ? '免費' : money(net);
-  const btn = el('button', { className: net < 0 ? 'buy back' : 'buy', disabled: own || net > state.money, onclick: () => commit(buy(state, part), audio.buyClick) }, label);
-  btn.setAttribute('aria-label', `${part.name}：${label}`);
+  const own = state.build.parts[part.slot] === part.id;
+  const rows = HEADLINE[part.slot].map((k) => rowsOf(part.slot).find((r) => r.key === k)!);
   return el('article', { className: own ? 'own' : '' },
-    el('div', {}, el('h3', {}, part.name), el('p', {}, part.note)), btn,
-    el('dl', {}, ...rows.map(([k, v]) => pair(k, v))),
-    !own && effect(part, gun));
+    el('div', {}, el('h3', {}, part.name), el('p', {}, part.note)), buyButton(part),
+    el('dl', {}, ...rows.map((r) => pair(r.label, r.format(statOf(part, r.key as string))))),
+    el('footer', {}, own ? el('span', {}) : effect(part, gun) || el('span', {}), press(own ? '全部數值' : '詳細比較', () => openCompare(part), 'more')));
 }
 
 /** 裝上後會怎樣：直接算給玩家看 */
 function effect(part: Part, gun: GunResult | null): Kid {
-  const next = { ...state.build, [part.slot]: part.id };
-  const g = fireGun(next, 1, part.slot === 'rail' ? 1 : state.health);
-  if (!g || !gun) return null;
-  const a = reach(gun), b = reach(g, next);
+  const p = planBuy(state, part);
+  if (!gun) return null;
+  if (!('build' in p)) return null;
+  const g = simulate(p.build, part.slot === 'rail' ? 1 : state.health);
+  if (!g) return null;
+  const a = reach(gun), b = reach(g, p.build);
   const arrow = (x: number, y: number, better = y > x) => (Math.abs(y - x) < Math.abs(x) * 0.005 ? '' : better ? 'up' : 'down');
-  return el('p', { className: 'effect' }, '裝上後：初速 ',
-    el('b', { className: arrow(gun.velocity, g.velocity) }, sig(g.velocity)), ' m/s，',
-    b.label === '障壁強度' ? '障壁 ' : '穿深 ', el('b', { className: arrow(a.score, b.score) }, b.value), b.unit ? ' mm' : '', '，每炮損耗 ',
+  return el('p', {}, '初速 ', el('b', { className: arrow(gun.velocity, g.velocity) }, sig(g.velocity)), '，',
+    b.label === '障壁強度' ? '障壁 ' : '穿深 ', el('b', { className: arrow(a.score, b.score) }, b.value), '，損耗 ',
     el('b', { className: arrow(gun.wear, g.wear, g.wear < gun.wear) }, `${(g.wear * 100).toFixed(1)}%`));
 }
+
+// ---------- 比較表與總表 ----------
+const sheet = $<HTMLDialogElement>('sheet');
+function openSheet(title: string, sub: string, body: Node[], actions: Node[] = []) {
+  sheet.querySelector('h2')!.textContent = title;
+  sheet.querySelector('header p')!.textContent = sub;
+  sheet.querySelector('.body')!.replaceChildren(...body);
+  sheet.querySelector('.row')!.replaceChildren(...actions, press('關閉', () => sheet.close(), 'quiet'));
+  if (!sheet.open) sheet.showModal();
+  sheet.querySelector('.body')!.scrollTop = 0;
+}
+
+function openCompare(part: Part) {
+  const id = state.build.parts[part.slot], now = id && id !== part.id ? PART[id] : null, unit = SLOT[part.slot].unit;
+  const cell = (r: Row, v: number | undefined) => (v === undefined ? '–' : r.format(v));
+  const head = el('tr', {}, el('th', { scope: 'col' }, '數值'), now && el('th', { scope: 'col' }, now.name), el('th', { scope: 'col' }, part.name));
+  const body = rowsOf(part.slot).map((r) => {
+    const a = statOf(now, r.key as string), b = statOf(part, r.key as string), diff = now && r.better && a !== b ? Math.sign((b! - a!) * r.better) : 0;
+    return el('tr', {}, el('th', { scope: 'row' }, r.label, el('small', {}, r.help)), now && el('td', {}, cell(r, a)),
+      el('td', { className: diff > 0 ? 'up' : diff < 0 ? 'down' : '' }, cell(r, b), diff !== 0 && el('i', {}, diff > 0 ? ' ▲' : ' ▼')));
+  });
+  const price = el('tr', {}, el('th', { scope: 'row' }, `售價${unit ? `（每${unit}）` : ''}`), now && el('td', {}, money(now.price)), el('td', {}, money(part.price)));
+  openSheet(part.name, now ? `與使用中的「${now.name}」比較${unit ? `，數值按每${unit}計` : ''}` : part.note,
+    [el('table', {}, el('thead', {}, head), el('tbody', {}, ...body, price))], id === part.id ? [] : [buyButton(part, '買入 ', () => sheet.close())]);
+}
+
+function openSummary() {
+  const b = state.build, gun = simulate(), t = targetOf(state);
+  const line = (k: string, v: string, help = '', cls = '') => el('tr', {}, el('th', { scope: 'row' }, k, help && el('small', {}, help)), el('td', { className: cls }, v));
+  const parts = SLOTS.map((s) => {
+    const p = b.parts[s.id] ? PART[b.parts[s.id]!] : null, n = qtyOf(b, s.id);
+    return el('tr', {}, el('th', { scope: 'row' }, s.name), el('td', {}, p ? p.name + (n > 1 ? ` ×${n}` : '') : '未安裝'), el('td', {}, p ? money(p.price * n) : '–'));
+  });
+  const bodyNodes: Node[] = [];
+  if (gun) {
+    const h = hitTarget(b, gun, t), r = reach(gun), cap = PART[b.parts.cap!], rail = PART[b.parts.rail!];
+    const worn = rail.price * b.qty.rail * 0.4 * gun.wear, risk = cap.price * 0.3 * gun.faultChance;
+    bodyNodes.push(el('h3', {}, '性能'), el('table', {}, el('tbody', {},
+      line('初速', `${sig(gun.velocity)} m/s`), line(`到靶速度（${t.distance} m）`, `${sig(impactSpeed(b, gun, t))} m/s`),
+      line(r.label, `${r.value} ${r.unit}`, `目標：${t.name}`, h.cleared ? 'up' : ''), line('炮口動能', si(gun.kinetic, 'J')),
+      line('每炮用電', si(gun.energy, 'J')), line('效率', `${(gun.efficiency * 100).toFixed(1)}%`, '電能變成動能的比例'),
+      line('發熱', `${(gun.heatRise * 100).toFixed(1)}%`, '每炮用去的軌道耐熱量'), line('穩定度', `${sig(statsOf(b, 'power')!.stability * 100)}%`, '電源最差時仍有的能量'),
+      line('每炮成本', money(gun.fee + worn + risk), `電費 ${money(gun.fee)}，軌道磨損約 ${money(worn)}，故障風險約 ${money(risk)}`))));
+    const load = (k: string, v: number, bad: string) => {
+      const tr = line(k, `${Math.round(v * 100)}%`, v > 1 ? bad : '', v > 1 ? 'down' : '');
+      tr.append(el('td', { className: 'bar' }, el('i', { className: v > 1 ? 'bad' : '', css: { '--p': `${Math.min(1, v) * 100}%` } })));
+      return tr;
+    };
+    bodyNodes.push(el('h3', {}, '負荷（超過 100% 就會出事）'), el('table', {}, el('tbody', {},
+      load('電樞電流', gun.currentLoad, '電樞熔蝕，傷軌道'), load('炮架受力', gun.forceLoad, '後座震走初速'), load('軌道剛性', gun.railLoad, '軌道撐開，推力流失'),
+      load(`承重 ${kg(weightOf(b))}`, gun.weightLoad, '炮架搖晃，震走初速'), load('彈芯折斷', gun.slugLoad, '彈芯斷開，穿深減少'), load('電樞脫離', gun.speedLoad, '離軌起弧，傷軌道'),
+      load('整形器飽和', gun.satLoad, '削峰失效'))));
+  }
+  bodyNodes.push(el('h3', {}, '零件'), el('table', { className: 'parts' }, el('tbody', {}, ...parts)));
+  openSheet('全炮總表', gun ? `滿電，軌道 ${Math.round(state.health * 100)}%` : '零件未齊，未能計算性能', bodyNodes);
+}
+$('summary').addEventListener('click', openSummary);
 
 // ---------- 充電與發射 ----------
 const fireBtn = $<HTMLButtonElement>('fire');
 const [fireBar, fireText, fireSub] = ['i', 'span', 'small'].map((s) => fireBtn.querySelector<HTMLElement>(s)!);
-let q = 0, holding = false, raf = 0;
+let q = 0, limit = 1.2, holding = false, raf = 0;
 
 function paintFire(on: boolean) {
   fireBtn.classList.toggle('on', on);
   fireBtn.classList.toggle('over', on && q > 1);
-  fireBar.style.setProperty('--q', String(on ? q / MAX_CHARGE : 1));
+  fireBar.style.setProperty('--q', String(on ? q / limit : 1));
   fireText.textContent = on ? `${Math.round(q * 100)}%` : '按住充電';
   fireSub.textContent = !on ? '放手發射' : q > 1 ? '超充中，更傷軌道' : '放手發射';
 }
 
 function startCharge() {
   if (holding || busy || fireBtn.disabled) return;
-  const gun = fireGun(state.build, 1, state.health);
-  if (!gun) return;
+  const gun = simulate(), cap = statsOf(state.build, 'cap');
+  if (!gun || !cap) return;
   holding = true;
+  limit = cap.overcharge;
+  fireBtn.style.setProperty('--full', `${100 / limit}%`);
   q = 0;
   // 越大的炮充得越久，但不會悶
   const seconds = 0.9 + clamp01(Math.log10(gun.energy / 5e3) / 3) * 1.3;
   let last = performance.now();
   const step = (now: number) => {
     if (!holding) return;
-    // 首格的 now 可能早於 last
-    q += (Math.max(0, now - last) / 1000 / seconds) * (q > 1 ? 0.35 : 1);
+    // 首格的 now 可能早於 last；慢機掉格時每格最多計 0.1 秒
+    const was = q;
+    q = Math.max(0, q + clamp(now - last, 0, 100) / 1000 * chargeRate(q, seconds, cap.leak));
+    // 漏電追上充電：停在 100%
+    if (was <= 1 && q > 1 && chargeRate(1.001, seconds, cap.leak) <= 0) q = 1;
     last = now;
-    if (q >= MAX_CHARGE) {
+    if (q >= limit) {
       cancelCharge();
       audio.trip();
       toast('跳掣！充電過頭，今次沒有發射');
@@ -217,7 +346,8 @@ function startCharge() {
   };
   raf = requestAnimationFrame(step);
 }
-const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
+const clamp01 = (x: number) => clamp(x, 0, 1);
 
 function cancelCharge() {
   holding = false;
@@ -232,7 +362,7 @@ function release() {
   const level = q;
   cancelCharge();
   if (level < 0.12) { toast('按住耐一點，充夠電才放手'); return; }
-  const r = shoot(state, level, Math.random());
+  const r = shoot(state, level, Math.random);
   if (r) launch(r.state, r.shot);
 }
 
@@ -243,7 +373,7 @@ function launch(next: GameState, shot: Shot) {
   state = next;
   write(KEY, JSON.stringify(state));
   fireBtn.disabled = true;
-  for (const id of ['targets', 'hint']) $(id).hidden = true;
+  for (const id of ['targets', 'hint', 'summary']) $(id).hidden = true;
   $('shop').inert = true;
   $<HTMLButtonElement>('reset').disabled = true;
   const power = clamp01(Math.log10(shot.gun.kinetic + 1) / 6.2);
@@ -266,7 +396,7 @@ function launch(next: GameState, shot: Shot) {
 }
 
 function finish(shot: Shot) {
-  const { hit, gun, pay, target } = shot;
+  const { hit, gun, pay, target, fee, fault, net } = shot;
   const box = $('result');
   const bounced = hit.shieldRatio !== null && hit.shieldRatio < 1;
   $('depth').hidden = true;
@@ -275,11 +405,15 @@ function finish(shot: Shot) {
     ? `衝擊強度只有${target.name}障壁的 ${(hit.shieldRatio! * 100).toPrecision(2)}%。`
     : hit.cleared ? `初速 ${sig(gun.velocity)} m/s，穿出後仍有 ${sig(hit.exitVelocity)} m/s。`
       : `初速 ${sig(gun.velocity)} m/s，還差 ${mm(hit.total - hit.depth)} mm 才貫穿。`;
+  if (fault) box.querySelector('.why')!.textContent += '有一組電容爆了，今炮少了電。';
   box.querySelector('dl')!.replaceChildren(...([
     pay.fresh > 0 && pair('新紀錄', money(pay.fresh)),
     pay.repeat > 0 && pair('重複深度', money(pay.repeat)),
     pay.clear > 0 && pair('首次貫穿獎金', money(pay.clear)),
-    pair('收入', money(pay.total)),
+    !pay.fresh && !pay.repeat && !pay.clear && pair('安慰獎', money(pay.total)),
+    fee > 0 && pair('電費', `−${money(fee)}`),
+    fault > 0 && pair('更換電容', `−${money(fault)}`),
+    pair('淨收入', net < 0 ? `−${money(-net)}` : money(net)),
   ] as (Node | false)[]).filter((x): x is Node => !!x));
   box.hidden = false;
   $('money').textContent = money(state.money);
@@ -292,7 +426,7 @@ function goHome() {
   $('result').hidden = true;
   busy = false;
   document.body.classList.remove('firing');
-  for (const id of ['targets', 'hint']) $(id).hidden = false;
+  for (const id of ['targets', 'hint', 'summary']) $(id).hidden = false;
   $('shop').inert = false;
   $<HTMLButtonElement>('reset').disabled = false;
   stage.home();
@@ -305,7 +439,7 @@ fireBtn.addEventListener('pointercancel', cancelCharge);
 fireBtn.addEventListener('contextmenu', (e) => e.preventDefault());
 const isFireKey = (e: KeyboardEvent) => e.code === 'Space' && !(e.target instanceof HTMLButtonElement && e.target !== fireBtn);
 addEventListener('keydown', (e) => {
-  if (!isFireKey(e) || $<HTMLDialogElement>('confirm').open) return;
+  if (!isFireKey(e) || document.querySelector('dialog[open]')) return;
   e.preventDefault();
   if (!e.repeat) startCharge();
 });
@@ -324,9 +458,11 @@ $('mute').addEventListener('click', () => { muted = !muted; write('railgun.mute'
 const dialog = $<HTMLDialogElement>('confirm');
 $('reset').addEventListener('click', () => dialog.showModal());
 $('no').addEventListener('click', () => dialog.close());
+sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
 $('yes').addEventListener('click', () => { dialog.close(); slot = 'cap'; commit(newGame()); });
 
 paintMute();
 paintFire(false);
 stage.setBuild(state.build);
 render();
+if (saved.note) { write(KEY, JSON.stringify(state)); toast(saved.note, 6000); }

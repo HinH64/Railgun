@@ -17,6 +17,8 @@ export interface TargetModel {
 const VISUAL: Record<string, { widths: number[]; gap: number; h: number }> = {
   wood: { widths: [0.3, 0.3, 0.3], gap: 0.45, h: 2.3 },
   steel: { widths: [0.42, 0.62], gap: 0.3, h: 2.4 },
+  ceramic: { widths: [0.8, 0.7], gap: 0.05, h: 2.4 },
+  spaced: { widths: Array(6).fill(0.24), gap: 0.4, h: 2.5 },
   armour: { widths: [0.95, 1.4, 1.75], gap: 0.1, h: 2.8 },
 };
 
@@ -51,6 +53,8 @@ export function buildTarget(t: Target): TargetModel {
       const cut = box([w, v.h, 0.02], face, [x + w / 2, v.h / 2 + 0.12, -0.005]);
       const piece = group(slab, cut);
       if (l.material === 'wood') for (let k = 0; k < 5; k++) piece.add(box([w, 0.03, 0.01], M.woodDark, [x + w / 2, 0.45 + k * 0.45, 0.004]));
+      // 陶瓷是一格格的磚
+      if (l.material === 'ceramic') for (let k = 1; k < 5; k++) piece.add(box([w, 0.035, 0.012], M.dark, [x + w / 2, 0.12 + (k * v.h) / 5, 0.005]));
       pieces.push(piece);
       g.add(piece);
       spans.push([x, x + w]);

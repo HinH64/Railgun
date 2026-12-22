@@ -1,60 +1,93 @@
-import { PARTS, type Build, type Part } from '../src/sim/parts';
-import { TARGETS } from '../src/sim/targets';
+import { PART, PARTS, SLOTS, baysTotal, baysUsed, countable, fitSlug, type Build, type Slot } from '../src/sim/parts';
+import { TARGETS, type Target } from '../src/sim/targets';
 import { fireGun, hitTarget } from '../src/sim/physics';
-import { bailout, buy, netPrice, newGame, payout, repair, repairCost, shoot, type GameState } from '../src/sim/game';
+import { bailout, newBuild, newGame, payout, repair, repairCost, resale, shoot, worth, type GameState } from '../src/sim/game';
 
-/** 一支炮的「前途」：各目標進度乘獎金 */
-const memo = new Map<string, number>();
-const score = (b: Build) => {
-  const key = Object.values(b).join();
-  if (!memo.has(key)) memo.set(key, rate(b));
-  return memo.get(key)!;
-};
-const rate = (b: Build) => {
-  const g = fireGun(b, 1, 1);
+export const rng = (seed: number) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+export const costOf = (b: Build) => SLOTS.reduce((c, { id }) => c + (b.parts[id] ? PART[b.parts[id]!].price * b.qty[id] : 0), 0);
+
+/** 每炮預期收益，扣除磨損與故障 */
+export function rate(b: Build, targets: Target[]) {
+  const g = fireGun(b);
   if (!g) return 0;
-  const s = TARGETS.reduce((a, t) => a + hitTarget(b, g, t).fraction * t.bounty, 0);
-  return s * (1 - Math.min(0.6, g.wear * 2));
-};
+  const gain = targets.reduce((a, t) => a + worth(t, hitTarget(b, g, t).fraction) * t.bounty, 0);
+  return gain * (1 - Math.min(0.75, g.wear * 2.5)) * (1 - 0.3 * g.faultChance);
+}
 
-/** 貪心機械人玩家：買到最有用的就買，否則打最賺錢的目標 */
-export function play(maxShots: number, log?: (s: string) => void) {
-  let s: GameState = newGame();
+const bySlot = Object.fromEntries(SLOTS.map((s) => [s.id, PARTS.filter((p) => p.slot === s.id)]));
+const OPTIONAL: Slot[] = ['shaper', 'armature', 'frame', 'cooling'];
+const COUNTED = SLOTS.filter((x) => countable(x.id)).map((x) => x.id);
+
+function mutate(b: Build, rnd: () => number, budget: number): Build {
+  const n: Build = { parts: { ...b.parts }, qty: { ...b.qty }, slug: { ...b.slug } };
+  for (let k = 1 + Math.floor(rnd() * 3); k > 0; k--) {
+    const r = rnd(), slot = SLOTS[Math.floor(rnd() * SLOTS.length)].id;
+    if (r < 0.4) {
+      const affordable = bySlot[slot].filter((p) => p.price <= budget);
+      if (OPTIONAL.includes(slot) && rnd() < 0.12) n.parts[slot] = null;
+      else n.parts[slot] = affordable[Math.floor(rnd() * affordable.length)]?.id ?? n.parts[slot];
+    } else if (r < 0.75) {
+      const s = COUNTED[Math.floor(rnd() * COUNTED.length)];
+      n.qty[s] = Math.max(1, n.qty[s] + Math.round((rnd() - 0.45) * 4));
+    } else {
+      n.slug.length *= 0.6 + rnd() * 0.9;
+      n.slug.diameter *= 0.75 + rnd() * 0.6;
+    }
+  }
+  n.slug = fitSlug(n.parts.projectile!, n.slug);
+  return n;
+}
+
+/** 在總資產內找一支好炮：由現有設計和基本設計出發，反覆隨機改良 */
+export function optimise(start: Build, budget: number, targets: Target[], rnd: () => number, tries = 700) {
+  const basic = newBuild();
+  basic.parts.cap = 'salvage';
+  basic.parts.rail = 'strip';
+  basic.qty.rail = basic.qty.cap = 2;
+  let best = start, top = rate(start, targets);
+  for (const from of [start, basic]) {
+    let cur = from, score = rate(from, targets);
+    for (let i = 0; i < tries; i++) {
+      const n = mutate(cur, rnd, budget);
+      if (baysUsed(n) > baysTotal(n) || costOf(n) > budget) continue;
+      const v = rate(n, targets);
+      const accept = v > score || (v > 0 && rnd() < Math.exp((v / (score || 1) - 1) * 25) * (1 - i / tries));
+      if (accept) { cur = n; score = v; }
+      if (v > top) { best = n; top = v; }
+    }
+  }
+  return { build: best, score: top };
+}
+
+export const describeBuild = (b: Build) =>
+  SLOTS.map(({ id }) => (b.parts[id] ? b.parts[id] + (countable(id) && b.qty[id] > 1 ? '×' + b.qty[id] : '') : '-')).join(' ')
+  + ` ${(b.slug.length * 1000).toFixed(0)}x${(b.slug.diameter * 1000).toFixed(1)}`;
+
+/** 自動遊玩：改良 → 打最賺錢的目標 */
+export function play(maxShots: number, seed = 5, log?: (s: string) => void) {
+  const rnd = rng(seed);
+  let s: GameState = newGame(), shopped = 0;
   const cleared: Record<string, number> = {};
   while (s.shots < maxShots && !cleared.armour) {
     s = bailout(s) ?? s;
-    if (s.health < 0.45 && repairCost(s) <= s.money * 0.6) s = repair(s) ?? s;
-    for (let i = 0; i < 12; i++) {
-      const now = score(s.build);
-      let best: { gain: number; parts: Part[] } | null = null;
-      const combos: Part[][] = [];
-      for (const a of PARTS) {
-        combos.push([a]);
-        for (const b of PARTS) if (a.slot < b.slot) combos.push([a, b]);
-      }
-      for (const parts of combos) {
-        const cost = parts.reduce((c, p) => c + netPrice(s, p), 0);
-        if (cost > s.money) continue;
-        const next = { ...s.build };
-        for (const p of parts) next[p.slot] = p.id;
-        const gain = score(next) - now;
-        if (gain > now * 0.02 && gain / Math.max(20, cost) > (best?.gain ?? 0)) best = { gain: gain / Math.max(20, cost), parts };
-      }
-      if (!best) break;
-      // 先換會退錢的，否則錢可能不夠買另一件
-      for (const p of best.parts.sort((a, b) => netPrice(s, a) - netPrice(s, b))) {
-        s = buy(s, p) ?? s;
-        log?.(`   #${s.shots} 買 ${p.name}  餘 $${Math.round(s.money)}`);
-      }
+    if (s.health < 0.5 && repairCost(s) <= s.money * 0.7) s = repair(s) ?? s;
+    const wealth = s.money + SLOTS.reduce((w, x) => w + resale(s, x.id), 0);
+    // 資產多了一成半才重新逛商店
+    if (wealth > shopped * 1.15 || s.health < 0.2) {
+      const goals = TARGETS.filter((t) => !t.shield && (s.best[t.id] ?? 0) < 1).slice(0, 2);
+      const { build } = optimise(s.build, wealth, goals, rnd);
+      if (describeBuild(build) !== describeBuild(s.build)) s = { ...s, build, money: wealth - costOf(build), health: 1, heat: 0 };
+      shopped = wealth;
     }
-    const g = fireGun(s.build, 1, s.health);
-    if (!g) throw new Error('bot stuck');
-    const pick = TARGETS.map((t) => ({ t, v: payout(t, hitTarget(s.build, g, t), s.best[t.id] ?? 0).total }))
-      .sort((a, b) => b.v - a.v)[0].t;
-    const r = shoot({ ...s, target: pick.id }, 1, 0.5)!;
+    const g = fireGun(s.build, { health: s.health, heat: s.heat });
+    if (!g) throw new Error('bot stuck ' + describeBuild(s.build));
+    const pick = TARGETS.map((t) => ({ t, v: payout(t, hitTarget(s.build, g, t), s.best[t.id] ?? 0).total })).sort((a, b) => b.v - a.v)[0].t;
+    const r = shoot({ ...s, target: pick.id }, 1, rnd)!;
     s = r.state;
-    log?.(`#${s.shots} ${pick.name} v=${r.shot.gun.velocity.toFixed(0)} I=${r.shot.gun.currentLoad.toFixed(2)} F=${r.shot.gun.forceLoad.toFixed(2)} wear=${(r.shot.gun.wear * 100).toFixed(1)}% spent=${r.shot.gun.pulseSpent.toFixed(2)} ${(r.shot.hit.fraction * 100).toFixed(0)}% +$${r.shot.pay.total} => $${Math.round(s.money)}`);
-    if (r.shot.hit.cleared) cleared[pick.id] ??= s.shots;
+    const x = r.shot;
+    log?.(`#${s.shots} ${pick.name} ${describeBuild(s.build)} v=${x.gun.velocity.toFixed(0)} wear=${(x.gun.wear * 100).toFixed(1)}% ${(x.hit.fraction * 100).toFixed(0)}% net$${x.net} => $${Math.round(s.money)}`);
+    if (x.hit.cleared) cleared[pick.id] ??= s.shots;
   }
   return { state: s, cleared };
 }
