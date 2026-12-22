@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>磁軌工房</title>
+<meta name="claude:search" content="磁軌工房 is a 3D railgun building game in Traditional Chinese. The player swaps eight kinds of parts (power, capacitor, rails, projectile and more), holds a button to charge, fires at targets from a soda can to thick armour plate, and spends the bounty on better parts. Low-poly desert test range look, similar in feel to Besiege. Also: railgun simulator, physics tinkering game, upgrade shooter.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@600;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap">
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>磁軌工房</h1>
+    <p id="money" aria-live="polite"></p>
+    <button id="mute" class="quiet" aria-pressed="false">靜音</button>
+    <button id="reset" class="quiet">重新開始</button>
+  </header>
+
+  <main id="stage">
+    <canvas id="view" aria-label="3D 電磁炮工作台，拖動可旋轉，點部件可更換"></canvas>
+    <nav id="targets" aria-label="選擇目標"></nav>
+    <p id="hint"></p>
+    <div id="depth" hidden><b></b><span></span></div>
+    <section id="result" hidden aria-live="assertive">
+      <h2></h2>
+      <p class="why"></p>
+      <dl></dl>
+      <div class="row"><button id="again" class="primary">返回工作台</button></div>
+    </section>
+    <div id="toast" role="status" hidden></div>
+  </main>
+
+  <section id="console">
+    <dl id="gauges"></dl>
+    <button id="fire"><i></i><span>按住充電</span><small>放手發射</small></button>
+  </section>
+
+  <aside id="shop">
+    <nav id="slots" aria-label="部件"></nav>
+    <div id="cards"></div>
+  </aside>
+</div>
+
+<dialog id="confirm">
+  <h2>重新開始？</h2>
+  <p>所有零件、金錢和紀錄都會清除。</p>
+  <div class="row"><button id="no" class="quiet">取消</button><button id="yes" class="primary">清除並重開</button></div>
+</dialog>
+<p id="nogl" hidden>這部裝置未能開啟 3D 畫面（WebGL）。請換一個瀏覽器，或開啟硬件加速後再試。</p>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
