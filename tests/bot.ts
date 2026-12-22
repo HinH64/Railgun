@@ -1,11 +1,11 @@
-import { PART, PARTS, SLOTS, baysTotal, baysUsed, countable, fitSlug, type Build, type Slot } from '../src/sim/parts';
+import { PARTS, SLOTS, baysTotal, baysUsed, countOf, countable, fitSlug, idOf, mixable, priceOf, qtyOf, unitsOf, withCount, withOnly, type Build, type Slot } from '../src/sim/parts';
 import { TARGETS, type Target } from '../src/sim/targets';
 import { fireGun, hitTarget } from '../src/sim/physics';
 import { bailout, newBuild, newGame, payout, repair, repairCost, resale, shoot, worth, type GameState } from '../src/sim/game';
 
 export const rng = (seed: number) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 
-export const costOf = (b: Build) => SLOTS.reduce((c, { id }) => c + (b.parts[id] ? PART[b.parts[id]!].price * b.qty[id] : 0), 0);
+export const costOf = (b: Build) => SLOTS.reduce((c, { id }) => c + priceOf(b, id), 0);
 
 /** 每炮預期收益，扣除磨損與故障 */
 export function rate(b: Build, targets: Target[]) {
@@ -20,31 +20,30 @@ const OPTIONAL: Slot[] = ['shaper', 'armature', 'frame', 'cooling'];
 const COUNTED = SLOTS.filter((x) => countable(x.id)).map((x) => x.id);
 
 function mutate(b: Build, rnd: () => number, budget: number): Build {
-  const n: Build = { parts: { ...b.parts }, qty: { ...b.qty }, slug: { ...b.slug } };
+  let n: Build = { ...b, slug: { ...b.slug } };
   for (let k = 1 + Math.floor(rnd() * 3); k > 0; k--) {
     const r = rnd(), slot = SLOTS[Math.floor(rnd() * SLOTS.length)].id;
     if (r < 0.4) {
-      const affordable = bySlot[slot].filter((p) => p.price <= budget);
-      if (OPTIONAL.includes(slot) && rnd() < 0.12) n.parts[slot] = null;
-      else n.parts[slot] = affordable[Math.floor(rnd() * affordable.length)]?.id ?? n.parts[slot];
+      const affordable = bySlot[slot].filter((p) => p.price <= budget), pick = affordable[Math.floor(rnd() * affordable.length)]?.id;
+      if (OPTIONAL.includes(slot) && rnd() < 0.12) n = withOnly(n, slot, null);
+      else if (pick && mixable(slot) && rnd() < 0.3) n = withCount(n, pick, countOf(n, pick) + 1); // 混用
+      else if (pick) n = withOnly(n, slot, pick, countable(slot) ? Math.max(1, qtyOf(n, slot)) : 1);
     } else if (r < 0.75) {
-      const s = COUNTED[Math.floor(rnd() * COUNTED.length)];
-      n.qty[s] = Math.max(1, n.qty[s] + Math.round((rnd() - 0.45) * 4));
+      const s = COUNTED[Math.floor(rnd() * COUNTED.length)], units = unitsOf(n, s);
+      if (!units.length) continue;
+      const u = units[Math.floor(rnd() * units.length)];
+      n = withCount(n, u.part.id, Math.max(units.length > 1 ? 0 : 1, u.n + Math.round((rnd() - 0.45) * 4)));
     } else {
-      n.slug.length *= 0.6 + rnd() * 0.9;
-      n.slug.diameter *= 0.75 + rnd() * 0.6;
+      n.slug = { length: n.slug.length * (0.6 + rnd() * 0.9), diameter: n.slug.diameter * (0.75 + rnd() * 0.6) };
     }
   }
-  n.slug = fitSlug(n.parts.projectile!, n.slug);
+  n.slug = fitSlug(idOf(n, 'projectile')!, n.slug);
   return n;
 }
 
 /** 在總資產內找一支好炮：由現有設計和基本設計出發，反覆隨機改良 */
-export function optimise(start: Build, budget: number, targets: Target[], rnd: () => number, tries = 700) {
-  const basic = newBuild();
-  basic.parts.cap = 'salvage';
-  basic.parts.rail = 'strip';
-  basic.qty.rail = basic.qty.cap = 2;
+export function optimise(start: Build, budget: number, targets: Target[], rnd: () => number, tries = 1100) {
+  const basic = withOnly(withOnly(newBuild(), 'cap', 'salvage', 2), 'rail', 'strip', 2);
   let best = start, top = rate(start, targets);
   for (const from of [start, basic]) {
     let cur = from, score = rate(from, targets);
@@ -61,7 +60,7 @@ export function optimise(start: Build, budget: number, targets: Target[], rnd: (
 }
 
 export const describeBuild = (b: Build) =>
-  SLOTS.map(({ id }) => (b.parts[id] ? b.parts[id] + (countable(id) && b.qty[id] > 1 ? '×' + b.qty[id] : '') : '-')).join(' ')
+  SLOTS.map(({ id }) => unitsOf(b, id).map((u) => u.part.id + (u.n > 1 ? '×' + u.n : '')).join('+') || '-').join(' ')
   + ` ${(b.slug.length * 1000).toFixed(0)}x${(b.slug.diameter * 1000).toFixed(1)}`;
 
 /** 自動遊玩：改良 → 打最賺錢的目標 */

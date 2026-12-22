@@ -110,6 +110,9 @@ article footer p { color: var(--cream); padding: 6px 0; }
 .bays.full i::before { background: var(--copper); }
 .bar i.bad::before { background: var(--red); }
 .bays small { grid-column: 1 / -1; color: var(--soft); font-size: 13px; }
+article .stepper { grid-column: 1 / -1; padding: 4px 0 2px; }
+article .stepper > div small { display: none; }
+#cards .combo b { font-size: 15px; font-weight: 500; margin: 0; display: inline-block; }
 .stepper { display: grid; grid-template-columns: 96px minmax(0, 1fr) 96px; gap: 8px; align-items: stretch; background: var(--deep); border-radius: 12px; padding: 8px; text-align: center; }
 .stepper > div { align-self: center; }
 .stepper > div b { display: block; font: 700 30px/1.05 var(--num); }
@@ -117,10 +120,10 @@ article footer p { color: var(--cream); padding: 6px 0; }
 .stepper small { display: block; font-size: 13px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stepper button { min-height: 56px; border-radius: 9px; background: var(--raise); line-height: 1.15; }
 .stepper button b { font-size: 22px; line-height: 1; }
-.stepper #more { background: var(--red); }
-.stepper #more small { color: #fff; font-weight: 700; }
-.stepper button:disabled, .stepper #more:disabled { background: #1a454a; color: #7fa3a2; cursor: default; }
-.stepper #more:disabled small { color: var(--soft); font-weight: 400; }
+.stepper button:last-child { background: var(--red); }
+.stepper button:last-child small { color: #fff; font-weight: 700; }
+.stepper button:disabled, .stepper button:last-child:disabled { background: #1a454a; color: #7fa3a2; cursor: default; }
+.stepper button:last-child:disabled small { color: var(--soft); font-weight: 400; }
 .workshop { background: var(--deep); border-radius: 12px; padding: 10px 14px; display: grid; gap: 4px; }
 .workshop label span { display: flex; justify-content: space-between; font-weight: 500; }
 .workshop output { font: 700 18px/1.3 var(--num); }

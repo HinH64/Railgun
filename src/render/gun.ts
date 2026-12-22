@@ -1,6 +1,6 @@
 // 每個部件 × 每一級的 3D 外觀。炮口朝 +X，炮尾在 x=0，炮管中心高度 AXIS。
 import * as T from 'three';
-import { PART, qtyOf, tierOf, type Build, type Slot, type Slug, type Stats } from '../sim/parts';
+import { PART, idOf, qtyOf, tierOf, unitsOf, type Build, type Slot, type Slug, type Stats } from '../sim/parts';
 import { M, box, cable, cyl, group, torus } from './kit';
 
 export const AXIS = 1.15;
@@ -194,6 +194,8 @@ function ghost(slot: Slot) {
 }
 
 // ---------- 佈局：數量越多，支炮越大 ----------
+/** id 為 null 代表未安裝的虛影 */
+type Spot = [x: number, z: number, id: string | null];
 interface Grid { w: number; d: number; per: number }
 const CAP_GRID: Grid[] = [{ w: 1, d: 1, per: 1 }, { w: 1.12, d: 1.02, per: 3 }, { w: 1.36, d: 1.1, per: 3 }, { w: 1.72, d: 2.12, per: 2 }];
 const POWER_GRID: Grid[] = [{ w: 1, d: 1, per: 1 }, { w: 1.25, d: 1.6, per: 2 }, { w: 1.55, d: 1.15, per: 3 }, { w: 1.7, d: 1.85, per: 2 }];
@@ -201,34 +203,53 @@ const COOL_STEP = [1, 1.05, 1.4, 1.95];
 const SECTION = [0.9, 0.95, 1.1, 1.3];
 const STD_LENGTH = [1, 0.3, 1, 1.5];
 
-export interface Layout { muzzle: number; left: number; right: number; back: number; front: number; cap: [number, number][]; power: [number, number][]; cooling: [number, number][] }
+export interface Layout { muzzle: number; left: number; right: number; back: number; front: number; cap: Spot[]; power: Spot[]; cooling: Spot[] }
 
 /** 畫面上的炮管長度：節數多時稍為壓縮，免得走出工作台 */
 export function railLength(b: Build) {
   const t = tierOf(b, 'rail');
   if (!t) return 1.8;
-  const each = (PART[b.parts.rail!].stats as Stats['rail']).length / STD_LENGTH[t];
-  return Math.max(1.3, 0.45 + SECTION[t] * each ** 0.6 * b.qty.rail ** 0.88);
+  const each = (PART[idOf(b, 'rail')!].stats as Stats['rail']).length / STD_LENGTH[t];
+  return Math.max(1.3, 0.45 + SECTION[t] * each ** 0.6 * qtyOf(b, 'rail') ** 0.88);
 }
 
-function columns(n: number, { w, d, per }: Grid, right: number): { at: [number, number][]; left: number } {
-  const at: [number, number][] = [], cols = Math.ceil(n / per);
-  for (let c = 0; c < cols; c++) {
-    const rows = Math.min(per, n - c * per);
-    for (let r = 0; r < rows; r++) at.push([right - w * (c + 0.5), (r - (rows - 1) / 2) * d]);
+/** 由右至左逐款排成一列列；高級的靠近炮管 */
+function columns(b: Build, slot: 'cap' | 'power', grids: Grid[], right: number): { at: Spot[]; left: number } {
+  const at: Spot[] = [], units = unitsOf(b, slot).map((u) => ({ id: u.part.id as string | null, tier: u.part.tier as number, n: u.n }));
+  for (const { id, tier, n } of units.length ? units : [{ id: null, tier: 0, n: 1 }]) {
+    const { w, d, per } = grids[tier], cols = Math.ceil(n / per);
+    for (let c = 0; c < cols; c++) {
+      const rows = Math.min(per, n - c * per);
+      for (let r = 0; r < rows; r++) at.push([right - w * (c + 0.5), (r - (rows - 1) / 2) * d, id]);
+    }
+    right -= w * cols;
   }
-  return { at, left: right - w * cols };
+  return { at, left: right };
+}
+
+/** 冷卻沿炮管背後排開，一行排滿就排後一行 */
+function coolingRows(b: Build, muzzle: number): Spot[] {
+  const units: (string | null)[] = unitsOf(b, 'cooling').flatMap((u) => Array(u.n).fill(u.part.id));
+  if (!units.length) units.push(null);
+  const rows: { id: string | null; w: number }[][] = [[]];
+  let used = 0;
+  for (const id of units) {
+    const w = COOL_STEP[id ? PART[id].tier : 0];
+    if (used && used + w > muzzle - 0.2) { rows.push([]); used = 0; }
+    rows[rows.length - 1].push({ id, w });
+    used += w;
+  }
+  return rows.flatMap((row, line) => {
+    let x = muzzle / 2 - row.reduce((a, u) => a + u.w, 0) / 2;
+    return row.map(({ id, w }): Spot => { x += w; return [x - w / 2, -1.6 - line * 1.05, id]; });
+  });
 }
 
 export function layout(b: Build): Layout {
   const muzzle = railLength(b);
-  const cap = columns(Math.max(1, qtyOf(b, 'cap')), CAP_GRID[tierOf(b, 'cap')], tierOf(b, 'shaper') === 3 ? -1.75 : -1.6);
-  const power = columns(Math.max(1, qtyOf(b, 'power')), POWER_GRID[tierOf(b, 'power')], cap.left - 0.25);
-  const step = COOL_STEP[tierOf(b, 'cooling')], n = Math.max(1, qtyOf(b, 'cooling')), row = Math.max(1, Math.floor((muzzle - 0.2) / step));
-  const cooling = range(n).map((i): [number, number] => {
-    const line = Math.floor(i / row), inRow = Math.min(row, n - line * row);
-    return [muzzle / 2 + ((i % row) - (inRow - 1) / 2) * step, -1.6 - line * 1.05];
-  });
+  const cap = columns(b, 'cap', CAP_GRID, tierOf(b, 'shaper') === 3 ? -1.75 : -1.6);
+  const power = columns(b, 'power', POWER_GRID, cap.left - 0.25);
+  const cooling = coolingRows(b, muzzle);
   const zs = [...cap.at, ...power.at].map((p) => Math.abs(p[1]));
   return {
     muzzle, left: power.left, right: muzzle, cap: cap.at, power: power.at, cooling,
@@ -248,7 +269,7 @@ function paint(g: T.Object3D, variant: number) {
 
 /** 只有這串字變了才需要重砌該部件 */
 export function slotKey(b: Build, slot: Slot): string {
-  const own = `${b.parts[slot]}×${qtyOf(b, slot)}`;
+  const own = unitsOf(b, slot).map((u) => `${u.part.id}×${u.n}`).join();
   if (slot === 'projectile') return own + b.slug.length + '/' + b.slug.diameter;
   if (slot === 'frame' || slot === 'cooling') return own + railLength(b);
   if (slot === 'power') return own + layout(b).power[0][0];
@@ -257,24 +278,25 @@ export function slotKey(b: Build, slot: Slot): string {
 }
 
 export function buildSlot(slot: Slot, build: Build): T.Group {
-  const id = build.parts[slot], tier = tierOf(build, slot), at = layout(build), len = at.muzzle, g = new T.Group();
-  const spots: [number, number][] = slot === 'cap' ? at.cap : slot === 'power' ? at.power : slot === 'cooling' ? at.cooling
-    : slot === 'shaper' ? [[-1.05, 0]] : slot === 'armature' ? [[0.35, 1.75]] : slot === 'projectile' ? [[1.75, 1.75]] : [[0, 0]];
-  for (const [x, z] of spots) {
+  const single = idOf(build, slot), tier = tierOf(build, slot), at = layout(build), len = at.muzzle, g = new T.Group();
+  const spots: Spot[] = slot === 'cap' ? at.cap : slot === 'power' ? at.power : slot === 'cooling' ? at.cooling
+    : slot === 'shaper' ? [[-1.05, 0, single]] : slot === 'armature' ? [[0.35, 1.75, single]] : slot === 'projectile' ? [[1.75, 1.75, single]] : [[0, 0, single]];
+  for (const [x, z, id] of spots) {
     let one: T.Object3D;
     if (slot === 'projectile') { one = slugMesh(id!, build.slug); one.position.y = 0.72 + (id === 'coin' ? 0.17 : slugSize(id!, build.slug).r); one = group(one); }
-    else if (slot === 'frame' && !tier && build.parts.rail) {
+    else if (slot === 'frame' && !tier && qtyOf(build, 'rail')) {
       // 沒有炮架：用磚頭墊住
       one = group(...spread(len, 2.2, 2).flatMap((bx) => range(5).map((i) => box([0.42, 0.14, 0.26], M.brick, [bx + (i % 2 ? 0.03 : -0.02), 0.07 + i * 0.15, 0]))));
-    } else one = tier ? paint(models[slot][tier - 1](len), PART[id!].variant) : ghost(slot);
+    } else one = id ? paint(models[slot][PART[id].tier - 1](len), PART[id].variant) : ghost(slot);
     one.position.x += x;
     one.position.z += z;
     g.add(one);
   }
   // 每節軌道的接口
-  if (slot === 'rail' && tier) for (let i = 1; i < build.qty.rail; i++) g.add(box([0.05, [0, 0.46, 0.74, 1.1][tier], [0, 0.24, 0.54, 0.86][tier]], M.copper, [(i * len) / build.qty.rail, AXIS, 0]));
+  const sections = qtyOf(build, 'rail');
+  if (slot === 'rail' && tier) for (let i = 1; i < sections; i++) g.add(box([0.05, [0, 0.46, 0.74, 1.1][tier], [0, 0.24, 0.54, 0.86][tier]], M.copper, [(i * len) / sections, AXIS, 0]));
   if (slot === 'armature' || slot === 'projectile') {
-    const [x, z] = spots[0], w = slot === 'projectile' ? Math.max(0.6, slugSize(id!, build.slug).len * 0.8) : 0.6;
+    const [x, z] = spots[0], w = slot === 'projectile' ? Math.max(0.6, slugSize(single!, build.slug).len * 0.8) : 0.6;
     g.add(cyl(0.3, 0.12, M.dark, [x, 0.06, z]), cyl(0.05, 0.6, M.steel, [x, 0.36, z]), box([w, 0.06, 0.5], M.wood, [x, 0.69, z]));
   }
   g.userData.slot = slot;

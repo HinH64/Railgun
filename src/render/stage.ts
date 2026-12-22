@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { SLOTS, type Build, type Slot } from '../sim/parts';
+import { SLOTS, idOf, type Build, type Slot } from '../sim/parts';
 import type { Shot } from '../sim/game';
 import type { Target } from '../sim/targets';
 import { AXIS, buildCables, buildSlot, layout, railLength, slotKey, slugMesh, slugSize } from './gun';
@@ -180,7 +180,7 @@ export class Stage {
       const g = buildSlot(id, build);
       this.slots.set(id, g);
       this.gun.add(g);
-      if (prev && prev.parts[id] !== build.parts[id]) this.pop = { o: g, t: 0 };
+      if (prev && Object.keys(prev.items[id]).join() !== Object.keys(build.items[id]).join()) this.pop = { o: g, t: 0 };
     }
     if (this.cables) dispose(this.cables);
     this.cables = buildCables(build);
@@ -266,7 +266,7 @@ export class Stage {
     this.orbit.enabled = false;
     this.frame.visible = false;
     const { gun, hit, target } = shot, model = this.target!;
-    const slugId = shot.build.parts.projectile!, scale = 1.15;
+    const slugId = idOf(shot.build, 'projectile')!, scale = 1.15;
     const size = (slugSize(slugId, shot.build.slug).len / 2) * scale; // 尖端到中心
     const slug = slugMesh(slugId, shot.build.slug);
     slug.scale.setScalar(scale);

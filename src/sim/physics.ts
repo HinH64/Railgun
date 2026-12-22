@@ -1,4 +1,4 @@
-import { TIER_VOLTS, baysTotal, baysUsed, qtyOf, statsOf, tierOf, weightOf, type Build, type Slug } from './parts';
+import { TIER_VOLTS, baysTotal, baysUsed, qtyOf, statsOf, unitsOf, weightOf, type Build, type Slug } from './parts';
 import { MATERIALS, totalMm, type Target } from './targets';
 
 export interface GunResult {
@@ -24,13 +24,66 @@ export interface FireOptions { charge?: number; health?: number; heat?: number; 
 
 const over = (x: number, cap = 4) => Math.min(cap, Math.max(0, x - 1));
 export const slugMass = (s: Slug & { density: number }) => s.density * Math.PI * (s.diameter / 2) ** 2 * s.length;
-export const canFire = (b: Build) => !!(b.parts.power && b.parts.cap && b.parts.rail && b.parts.projectile) && baysUsed(b) <= baysTotal(b);
+export const canFire = (b: Build) => (['power', 'cap', 'rail', 'projectile'] as const).every((s) => qtyOf(b, s) > 0) && baysUsed(b) <= baysTotal(b);
 
-/** 扣除冷卻耗電後，每炮最多可供電量 */
+/** 扣除冷卻耗電後，每炮最多可供電量；穩定度按供電量平均 */
 export function supplyOf(b: Build) {
-  const p = statsOf(b, 'power');
-  if (!p) return 0;
-  return Math.max(0, p.watts * qtyOf(b, 'power') - statsOf(b, 'cooling')!.drain * qtyOf(b, 'cooling')) * p.window;
+  let watts = 0, joules = 0, steady = 0;
+  for (const { stats: p, n } of unitsOf(b, 'power')) {
+    watts += p.watts * n;
+    joules += p.watts * p.window * n;
+    steady += p.watts * p.window * n * p.stability;
+  }
+  const drain = unitsOf(b, 'cooling').reduce((a, u) => a + u.stats.drain * u.n, 0);
+  return { energy: watts ? joules * Math.max(0, 1 - drain / watts) : 0, stability: joules ? steady / joules : 1 };
+}
+
+/** 整個電容組：超充跟最弱那款，漏電按儲電量平均，故障逐組計 */
+export function bankOf(b: Build) {
+  const units = unitsOf(b, 'cap'), stored = units.reduce((a, u) => a + u.stats.energy * u.n, 0);
+  const share = (u: (typeof units)[number]) => (u.stats.energy * u.n) / stored;
+  return {
+    stored,
+    overcharge: Math.min(...units.map((u) => u.stats.overcharge)),
+    leak: units.reduce((a, u) => a + u.stats.leak * share(u), 0),
+    esl: units.reduce((a, u) => a + share(u) ** 2 * (u.stats.esl / u.n), 0),
+    fault: (charge: number) => 1 - units.reduce((ok, u) => ok * (1 - unitFault(u.stats.fault, charge)) ** u.n, 1),
+  };
+}
+export const unitFault = (fault: number, charge: number) => Math.min(0.5, fault * (charge > 1 ? 1 + 8 * (charge - 1) : charge));
+
+/** 冷卻由最好的開始覆蓋軌道，未覆蓋的節數用 none */
+function cooled(b: Build, key: 'factor' | 'rate', none: number) {
+  const n = Math.max(1, qtyOf(b, 'rail'));
+  let left = n, sum = 0;
+  for (const u of unitsOf(b, 'cooling').sort((x, y) => y.stats[key] - x.stats[key])) {
+    const take = Math.min(left, u.stats.coverage * u.n);
+    sum += take * u.stats[key];
+    left -= take;
+  }
+  return (sum + left * none) / n;
+}
+
+interface Bank { C: number; r: number; V: number; y: number }
+/** 把電流分給各支路：只有電壓高過匯流排的才導通，所以高壓先放、低壓接力。傳回匯流排電壓 */
+function discharge(banks: Bank[], I: number, dt: number) {
+  let top = 0;
+  for (const k of banks) {
+    k.y = 1 / (k.r + (k.V > 0 ? dt / k.C : 0)); // 隱式一步，內阻極低時也穩定
+    top = Math.max(top, k.V);
+  }
+  if (I <= 0) return top;
+  // 由全部不導通開始，逐步把高過匯流排的支路接上，直到不變
+  let bus = -Infinity, on = -1;
+  for (let pass = 0; pass <= banks.length; pass++) {
+    let g = 0, gv = 0, count = 0;
+    for (const k of banks) if (k.V > bus) { g += k.y; gv += k.y * k.V; count++; }
+    if (count === on) break;
+    on = count;
+    bus = (gv - I) / g;
+  }
+  for (const k of banks) if (k.V > bus) k.V = Math.max(0, k.V - ((k.V - bus) * k.y * dt) / k.C);
+  return bus;
 }
 
 /** 按住充電時每秒升幾多；漏電高的電容越充越慢，甚至升不到超充 */
@@ -41,35 +94,38 @@ export const chargeRate = (q: number, seconds: number, leak: number) => (q > 1 ?
  */
 export function fireGun(b: Build, { charge = 1, health = 1, heat: carry = 0, energyFactor = 1 }: FireOptions = {}): GunResult | null {
   if (!canFire(b)) return null;
-  const cap = statsOf(b, 'cap')!, shaper = statsOf(b, 'shaper')!, rail = statsOf(b, 'rail')!, arm = statsOf(b, 'armature')!;
-  const mat = statsOf(b, 'projectile')!, frame = statsOf(b, 'frame')!, cool = statsOf(b, 'cooling')!, power = statsOf(b, 'power')!;
-  const nCap = qtyOf(b, 'cap'), nRail = qtyOf(b, 'rail'), nCool = qtyOf(b, 'cooling');
+  const shaper = statsOf(b, 'shaper')!, rail = statsOf(b, 'rail')!, arm = statsOf(b, 'armature')!;
+  const mat = statsOf(b, 'projectile')!, frame = statsOf(b, 'frame')!;
+  const nRail = qtyOf(b, 'rail');
 
-  const stored = cap.energy * nCap, supply = supplyOf(b);
+  const { stored, esl, fault } = bankOf(b), supply = supplyOf(b).energy;
   const energy = Math.min(stored, supply) * charge * energyFactor;
-  const C = (2 * stored) / TIER_VOLTS[tierOf(b, 'cap')] ** 2;
-  let V = Math.sqrt((2 * energy) / C);
+  // 每款電容一個支路，各有開關（二極體），不會互相倒灌
+  const banks = unitsOf(b, 'cap').map(({ part, stats, n }) => {
+    const rated = TIER_VOLTS[part.tier];
+    return { C: (2 * stats.energy * n) / rated ** 2, r: stats.esr / n, y: 0, V: rated * Math.sqrt(energy / stored) };
+  });
 
   const ms = slugMass({ ...b.slug, density: mat.density }), mass = ms + arm.mass;
   const length = rail.length * nRail;
   const gradient = rail.gradient * (0.8 + 0.2 * health);
   const hot = 1 + 0.35 * Math.min(2, carry);
   const contact = arm.resistance * (1.6 - 0.6 * health);
-  const fixedL = shaper.inductance + cap.esl / nCap, fixedR = shaper.resistance + cap.esr / nCap;
+  const fixedL = shaper.inductance + esl;
 
   let I = 0, x = 0, v = 0, heat = 0, peakCurrent = 0, peakForce = 0, L = fixedL;
-  const base = Math.sqrt(fixedL * C) / 120;
+  const base = Math.sqrt(fixedL * Math.min(...banks.map((k) => k.C))) / 120;
   for (let i = 0; i < 40000 && x < length; i++) {
     const sat = (I / shaper.saturation) ** 4;
-    L = shaper.inductance * (0.15 + 0.85 / (1 + sat)) + cap.esl / nCap + rail.gradient * x;
+    L = shaper.inductance * (0.15 + 0.85 / (1 + sat)) + esl + rail.gradient * x;
     const railR = (rail.resistance * x + rail.joint * Math.floor(x / rail.length)) * hot;
-    const R = fixedR + railR + contact;
+    const R = shaper.resistance + railR + contact;
     const raw = 0.5 * gradient * I * I;
     // 軌道被撐開：推力係數下降
     const g = gradient * (1 - 0.3 * Math.min(1, over(raw / rail.stiffness)));
     const dt = Math.min(base, (0.03 * L) / (R + g * v));
-    I = Math.max(0, I + ((V - I * (R + g * v)) / L) * dt);
-    V = Math.max(0, V - (I / C) * dt);
+    const bus = discharge(banks, I, dt);
+    I = Math.max(0, I + ((bus - I * (R + g * v)) / L) * dt);
     // 超出電樞上限的電流只變成電弧；超過脫離速度後推力大減
     const useful = Math.min(I, arm.maxCurrent) + 0.25 * Math.max(0, I - arm.maxCurrent);
     const force = 0.5 * g * useful * useful * (1 - arm.friction) * (v > arm.maxSpeed ? 0.35 : 1);
@@ -78,7 +134,7 @@ export function fireGun(b: Build, { charge = 1, health = 1, heat: carry = 0, ene
     heat += I * I * (railR + contact) * dt;
     peakCurrent = Math.max(peakCurrent, I);
     peakForce = Math.max(peakForce, 0.5 * gradient * I * I);
-    if (V === 0 && I < peakCurrent * 0.004) break;
+    if (I < peakCurrent * 0.004) break;
   }
 
   const currentLoad = peakCurrent / arm.maxCurrent, forceLoad = peakForce / frame.maxForce, railLoad = peakForce / rail.stiffness;
@@ -91,8 +147,7 @@ export function fireGun(b: Build, { charge = 1, health = 1, heat: carry = 0, ene
   const slugLoad = ((peakForce / area) * Math.max(1, b.slug.length / b.slug.diameter / 10) ** 2) / mat.toughness;
   const effectiveLength = b.slug.length * (slugLoad > 1 ? Math.max(0.15, slugLoad ** -0.6) : 1);
 
-  const cover = nCool ? Math.min(1, (cool.coverage * nCool) / nRail) : 0;
-  const heatRise = heat / (rail.heatCap * nRail * (1 + (cool.factor - 1) * cover));
+  const heatRise = heat / (rail.heatCap * nRail * cooled(b, 'factor', 1));
   const abuse = 1 + 1.5 * over(currentLoad) + over(railLoad) + over(speedLoad) * 2 + shake * 2 + 6 * Math.max(0, charge - 1);
   // 出膛時電感內剩餘能量會在炮口起弧
   const leftover = 0.5 * L * I * I * (1 - shaper.recovery);
@@ -103,19 +158,15 @@ export function fireGun(b: Build, { charge = 1, health = 1, heat: carry = 0, ene
     energy, velocity, peakCurrent, peakForce, currentLoad, forceLoad, railLoad, weightLoad, slugLoad, speedLoad,
     satLoad: peakCurrent / shaper.saturation, shake, heatRise, wear, mass, slugMass: ms,
     kinetic: 0.5 * ms * velocity ** 2, efficiency: energy ? (0.5 * mass * velocity ** 2) / energy : 0,
-    fee: Math.round(power.fee * qtyOf(b, 'power') * charge * (1 - 0.5 * shaper.recovery)),
+    fee: Math.round(unitsOf(b, 'power').reduce((a, u) => a + u.stats.fee * u.n, 0) * charge * (1 - 0.5 * shaper.recovery)),
     chargeLimited: supply < stored * 0.98, pulseSpent: peakCurrent ? I / peakCurrent : 0,
-    faultChance: 1 - (1 - Math.min(0.5, cap.fault * (charge > 1 ? 1 + 8 * (charge - 1) : charge))) ** nCap,
+    faultChance: fault(charge),
     effectiveLength,
   };
 }
 
 /** 發射後殘留的熱：散熱越快，下一炮越涼 */
-export const coolDown = (b: Build, heat: number) => {
-  const c = statsOf(b, 'cooling')!, n = qtyOf(b, 'cooling');
-  const cover = n ? Math.min(1, (c.coverage * n) / Math.max(1, qtyOf(b, 'rail'))) : 0;
-  return heat / (1 + 0.6 + (c.rate - 0.6) * cover);
-};
+export const coolDown = (b: Build, heat: number) => heat / (1 + cooled(b, 'rate', 0.6));
 
 /** 單一材料的穿深 (mm)：低速受強度限制，高速趨向流體極限 L√(ρp/ρt)；彈芯比靶軟會打折 */
 export function penetration(slug: { length: number; density: number; hardness: number }, velocity: number, mat: { density: number; strength: number; hardness: number }) {
@@ -172,7 +223,7 @@ export function hitTarget(b: Build, gun: GunResult, target: Target, offset = 0.4
 /** 一句瓶頸提示，按嚴重程度排序 */
 export function bottleneck(b: Build, gun: GunResult | null, health: number): string {
   if (!gun) {
-    const { cap, rail } = b.parts;
+    const cap = qtyOf(b, 'cap'), rail = qtyOf(b, 'rail');
     if (baysUsed(b) > baysTotal(b)) return '掛位超出炮架上限，要拆走一些零件。';
     if (!cap && !rail) return '先買電容和軌道，四件齊就能開炮。';
     return !cap ? '欠電容，未能儲電。' : '欠軌道，彈丸無處加速。';
@@ -181,10 +232,10 @@ export function bottleneck(b: Build, gun: GunResult | null, health: number): str
   if (gun.energy <= 0) return '冷卻用光了電，沒有電可以充。加電源或減冷卻。';
   if (gun.slugLoad > 1.02) return '彈芯太幼長，在炮管內折斷。加粗、縮短，或換韌性高的材料。';
   if (gun.chargeLimited) return '電源太弱，電容充不滿。加電源。';
-  if (gun.currentLoad > 1.05) return b.parts.armature ? '電流超出電樞上限，正在熔蝕。換電樞或用整形器削峰。' : '電流太大，彈芯自己導電頂不住。加電樞。';
+  if (gun.currentLoad > 1.05) return qtyOf(b, 'armature') ? '電流超出電樞上限，正在熔蝕。換電樞或用整形器削峰。' : '電流太大，彈芯自己導電頂不住。加電樞。';
   if (gun.speedLoad > 1.02) return '太快，電樞脫離軌道起弧。換脫離速度高的電樞。';
   if (gun.railLoad > 1.05) return '軌道被撐開，推力流失。換剛性高的軌道或削峰。';
-  if (gun.forceLoad > 1.05) return b.parts.frame ? '後座力超出炮架上限，震走初速。' : '後座力太大，磚頭頂不住。加炮架。';
+  if (gun.forceLoad > 1.05) return qtyOf(b, 'frame') ? '後座力超出炮架上限，震走初速。' : '後座力太大，磚頭頂不住。加炮架。';
   if (gun.weightLoad > 1.02) return '太重，炮架正在搖晃。減件數或換承重高的炮架。';
   if (gun.satLoad > 1.1) return '整形器飽和，削峰失效。';
   if (gun.wear > 0.1) return '軌道損耗很快。加冷卻，或者加長軌道分散熱量。';

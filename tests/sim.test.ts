@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { PART, PARTS, SLOTS, baysTotal, baysUsed, type Build, type Slot, type Stats } from '../src/sim/parts';
+import { PART, PARTS, SLOTS, baysTotal, baysUsed, countOf, idOf, priceOf, qtyOf, statsOf, unitsOf, withCount, withOnly, type Build, type Slot } from '../src/sim/parts';
 import { STATS } from '../src/sim/statinfo';
 import { TARGETS } from '../src/sim/targets';
-import { chargeRate, coolDown, fireGun, hitTarget, impactSpeed, penetration } from '../src/sim/physics';
+import { bankOf, chargeRate, coolDown, fireGun, hitTarget, impactSpeed, penetration, supplyOf } from '../src/sim/physics';
 import { addBlock, addOne, bailout, buy, load, newBuild, newGame, payout, planBuy, removeOne, repair, sell, setSlug, shoot, type GameState } from '../src/sim/game';
 import { rng } from './bot';
 
 const make = (parts: Partial<Record<Slot, string | null>>, qty: Partial<Record<Slot, number>> = {}, slug = { length: 0.08, diameter: 0.01 }): Build => {
-  const b = newBuild();
-  return { parts: { ...b.parts, ...parts }, qty: { ...b.qty, ...qty }, slug };
+  let b = newBuild();
+  for (const [s, id] of Object.entries(parts)) b = withOnly(b, s as Slot, id, qty[s as Slot] ?? 1);
+  return { ...b, slug };
 };
+const put = (b: Build, id: string, n = 1) => withOnly(b, PART[id].slot, id, n);
 const T2 = make({ power: 'diesel', cap: 'rack', shaper: 'toroid', rail: 'bolted', armature: 'ushape', projectile: 'slug', frame: 'welded', cooling: 'water' }, { cap: 3, rail: 3 });
 const rich = (b: Build = newBuild()): GameState => ({ ...newGame(), money: 1e6, build: b });
 const target = (id: string) => TARGETS.find((t) => t.id === id)!;
@@ -42,9 +44,8 @@ describe('每個數值都會影響模擬', () => {
   const one = (b: Build) => {
     const g = fireGun(b, { charge: 1.1, heat: 0.4 })!;
     const spaced = target('spaced'), hard = target('ceramic');
-    const cap = PART[b.parts.cap!].stats as Stats['cap'];
-    return JSON.stringify([g, hitTarget(b, g, spaced), hitTarget(b, g, hard), coolDown(b, 0.5), chargeRate(1, 1, cap.leak), baysTotal(b), cap.overcharge, (PART[b.parts.power!].stats as Stats['power']).stability,
-      (PART[b.parts.projectile!].stats as Stats['projectile']).lengths, (PART[b.parts.projectile!].stats as Stats['projectile']).diameters]);
+    const bank = bankOf(b), slug = statsOf(b, 'projectile')!;
+    return JSON.stringify([g, hitTarget(b, g, spaced), hitTarget(b, g, hard), coolDown(b, 0.5), chargeRate(1, 1, bank.leak), baysTotal(b), bank.overcharge, supplyOf(b).stability, slug.lengths, slug.diameters]);
   };
   // 三支炮分別觸發不同限制：處處超標、電源不足加長軌、超重
   const stress = make({ power: 'diesel', cap: 'rack', shaper: 'ironcore', rail: 'light', armature: 'foil', projectile: 'slug', frame: 'trestle', cooling: 'freon' }, { cap: 2, rail: 2 }, { length: 0.2, diameter: 0.007 });
@@ -52,8 +53,8 @@ describe('每個數值都會影響模擬', () => {
   const heavy = make({ power: 'diesel', cap: 'rack', rail: 'tungcu', projectile: 'nickel', frame: 'truck' }, { cap: 2, rail: 3 });
   for (const { id } of SLOTS) for (const r of STATS[id]) {
     it(`${id} / ${r.label}`, () => {
-      const moved = [stress, starved, heavy].filter((b) => b.parts[id]).some((b) => {
-        const stats = PART[b.parts[id]!].stats as unknown as Record<string, number | [number, number]>, key = r.key as string, old = stats[key];
+      const moved = [stress, starved, heavy].filter((b) => qtyOf(b, id)).some((b) => {
+        const stats = PART[idOf(b, id)!].stats as unknown as Record<string, number | [number, number]>, key = r.key as string, old = stats[key];
         const before = one(b);
         stats[key] = Array.isArray(old) ? [old[0] * 1.3, old[1] * 1.3] : old * 1.3;
         const after = one(b);
@@ -76,19 +77,19 @@ describe('物理', () => {
     expect(g.efficiency).toBeLessThan(0.6);
   });
   it('加電容更快也更傷軌道；加軌道更快而損耗更少', () => {
-    const g = fireGun(T2)!, caps = fireGun({ ...T2, qty: { ...T2.qty, power: 2, cap: 4 } })!, rails = fireGun({ ...T2, qty: { ...T2.qty, rail: 5 } })!;
+    const g = fireGun(T2)!, caps = fireGun(put(put(T2, 'diesel', 2), 'rack', 4))!, rails = fireGun(put(T2, 'bolted', 5))!;
     expect(caps.velocity).toBeGreaterThan(g.velocity);
     expect(caps.wear).toBeGreaterThan(g.wear);
     expect(rails.velocity).toBeGreaterThan(g.velocity);
     expect(rails.wear).toBeLessThan(g.wear);
   });
   it('冷卻耗電會搶走充電的電', () => {
-    const b = { ...T2, qty: { ...T2.qty, cap: 5 } };
-    expect(fireGun({ ...b, parts: { ...b.parts, cooling: 'freon' } })!.energy).toBeLessThan(fireGun({ ...b, parts: { ...b.parts, cooling: 'heatsink' } })!.energy);
+    const b = put(T2, 'rack', 5);
+    expect(fireGun(put(b, 'freon'))!.energy).toBeLessThan(fireGun(put(b, 'heatsink'))!.energy);
   });
   it('太幼長的彈芯會斷，韌性高的材料頂得住', () => {
     const slug = { length: 0.2, diameter: 0.007 };
-    expect(fireGun({ ...T2, slug })!.slugLoad).toBeGreaterThan(fireGun({ ...T2, slug, parts: { ...T2.parts, projectile: 'nickel' } })!.slugLoad);
+    expect(fireGun({ ...T2, slug })!.slugLoad).toBeGreaterThan(fireGun({ ...put(T2, 'nickel'), slug })!.slugLoad);
     expect(fireGun({ ...T2, slug })!.effectiveLength).toBeLessThan(0.2);
   });
   it('陶瓷剋軟彈芯，間隔裝甲剋粗短彈芯', () => {
@@ -106,37 +107,85 @@ describe('物理', () => {
   it('漏電高的電容升不到超充', () => expect(chargeRate(1.1, 2, 0.2)).toBeLessThan(0));
 });
 
+describe('混用', () => {
+  const strong = put(put(T2, 'diesel', 3), 'dock');
+
+  it('加入同款的結果和單一款完全一樣', () => {
+    // 兩款數值相同的電容，等於同款兩組
+    PART.twin = { ...PART.rack, id: 'twin' };
+    const a = fireGun(put(strong, 'rack', 4))!, b = fireGun(withCount(put(strong, 'rack', 2), 'twin', 2))!;
+    delete PART.twin;
+    expect(b.velocity / a.velocity).toBeCloseTo(1, 3);
+    expect(b.peakCurrent / a.peakCurrent).toBeCloseTo(1, 3);
+    expect(b.faultChance).toBeCloseTo(a.faultChance, 9);
+  });
+  it('高壓先放、低壓接力：推得更快，峰值電流只升少少', () => {
+    const a = fireGun(put(strong, 'rack', 2))!, b = fireGun(withCount(put(strong, 'rack', 2), 'salvage', 4))!;
+    expect(b.velocity / a.velocity).toBeGreaterThan(1.1);
+    expect(b.peakCurrent / a.peakCurrent).toBeLessThan(1.15);
+  });
+  it('任何混搭都不會無中生有', () => {
+    const rnd = rng(8), caps = PARTS.filter((p) => p.slot === 'cap');
+    for (let i = 0; i < 150; i++) {
+      let b = put(put(T2, 'grid'), 'dock');
+      for (let k = 0; k < 4; k++) { const c = caps[Math.floor(rnd() * caps.length)]; b = withCount(b, c.id, 1 + Math.floor(rnd() * 3)); }
+      expect(fireGun(b)!.efficiency).toBeLessThan(0.6);
+    }
+  });
+  it('超充跟最弱那款；電源和冷卻逐件相加', () => {
+    expect(bankOf(withCount(put(T2, 'film', 2), 'surplus', 1)).overcharge).toBe(1.08);
+    expect(supplyOf(withCount(put(T2, 'diesel'), 'gas', 1)).energy).toBeGreaterThan(supplyOf(put(T2, 'diesel')).energy);
+    const long = put(T2, 'bolted', 5);
+    expect(fireGun(withCount(put(long, 'water', 1), 'heatsink', 1))!.heatRise).toBeLessThan(fireGun(put(long, 'water', 1))!.heatRise);
+  });
+  it('爆了便宜電容只賠便宜那組', () => {
+    const s = { ...rich(withCount(put(strong, 'film', 1), 'desktop', 3)), target: 'steel' };
+    const seq = [0, 0.99, 0.5, 0.5]; let i = 0;
+    const r = shoot(s, 1, () => seq[i++])!;
+    expect(r.shot.blown).toBe(PART.desktop.name);
+    expect(r.shot.fault).toBe(Math.ceil(PART.desktop.price * 0.3));
+  });
+  it('電源拆清會變回家用插座', () => {
+    const s = removeOne(rich(put(T2, 'diesel')), PART.diesel)!;
+    expect(s.build.items.power).toEqual({ socket: 1 });
+    expect(removeOne(s, PART.socket)).toBeNull();
+  });
+});
+
 describe('買賣', () => {
   it('每加一件都要付錢，拆走原價退回', () => {
-    let s = buy(rich(make({ cap: 'salvage', rail: 'strip' })), PART.film)!;
+    let s = buy(rich(make({ cap: 'salvage', rail: 'strip', frame: 'truck' })), PART.film)!;
     const before = s.money;
-    s = addOne(addOne(s, 'cap')!, 'cap')!;
-    expect(s.build.qty.cap).toBe(3);
+    s = addOne(addOne(s, PART.film)!, PART.film)!;
+    expect(countOf(s.build, 'film')).toBe(3);
+    expect(countOf(s.build, 'salvage')).toBe(1); // 舊的不會被取代
     expect(before - s.money).toBe(PART.film.price * 2);
-    expect(removeOne(removeOne(s, 'cap')!, 'cap')!.money).toBe(before);
+    expect(removeOne(removeOne(s, PART.film)!, PART.film)!.money).toBe(before);
   });
-  it('換款式保留數量，不夠錢就買少幾件', () => {
-    const s = { ...rich(make({ cap: 'salvage', rail: 'strip' }, { cap: 3 })), money: 1100 };
-    const p = planBuy(s, PART.rack);
-    expect(p.n).toBe(2);
-    expect(planBuy({ ...s, money: 1 }, PART.rack).n).toBe(0);
+  it('軌道換款式保留數量，不夠錢就買少幾節', () => {
+    const s = { ...rich(make({ cap: 'salvage', rail: 'strip' }, { rail: 3 })), money: 900 };
+    expect(planBuy(s, PART.bolted).n).toBe(2);
+    expect(unitsOf(buy(s, PART.bolted)!.build, 'rail').length).toBe(1);
+    expect(planBuy({ ...s, money: 1 }, PART.bolted).n).toBe(0);
   });
   it('掛位滿了不能再加，也不能換上太細的炮架', () => {
     const s = rich(make({ cap: 'salvage', rail: 'strip', frame: 'bench2' }, { cap: 4, rail: 4 }));
     expect(baysUsed(s.build)).toBe(9);
-    expect(addBlock(s, 'cap')).toBe('bays');
-    expect(addOne(s, 'cap')).toBeNull();
+    expect(addBlock(s, PART.salvage)).toBe('bays');
+    expect(addOne(s, PART.salvage)).toBeNull();
     expect(buy(s, PART.sandbag)).toBeNull();
     expect(sell(s, 'frame')).toBeNull();
   });
   it('隨機買賣一千次，總資產不會增加', () => {
-    const rnd = rng(11), worthOf = (s: GameState) => SLOTS.reduce((w, { id }) => { const t = s.build.parts[id]; return w + (t ? PART[t].price * s.build.qty[id] * (id === 'rail' ? 1 - 0.4 * (1 - s.health) : 1) : 0); }, s.money);
+    const rnd = rng(11), worthOf = (s: GameState) => SLOTS.reduce((w, { id }) => w + priceOf(s.build, id) * (id === 'rail' ? 1 - 0.4 * (1 - s.health) : 1), s.money);
     let s: GameState = { ...rich(make({ cap: 'salvage', rail: 'bolted' })), health: 0.4 };
     const start = worthOf(s);
     for (let i = 0; i < 1000; i++) {
-      const slot = SLOTS[Math.floor(rnd() * 8)].id, r = rnd();
-      s = (r < 0.4 ? buy(s, PARTS[Math.floor(rnd() * PARTS.length)]) : r < 0.65 ? addOne(s, slot) : r < 0.9 ? removeOne(s, slot) : r < 0.95 ? sell(s, slot) : repair(s)) ?? s;
+      const slot = SLOTS[Math.floor(rnd() * 8)].id, own = unitsOf(s.build, slot), part = own[Math.floor(rnd() * own.length)]?.part ?? PART.salvage, r = rnd();
+      s = (r < 0.4 ? buy(s, PARTS[Math.floor(rnd() * PARTS.length)]) : r < 0.65 ? addOne(s, part) : r < 0.9 ? removeOne(s, part) : r < 0.95 ? sell(s, slot) : repair(s)) ?? s;
       expect(s.money).toBeGreaterThanOrEqual(0);
+      expect(qtyOf(s.build, 'power')).toBeGreaterThan(0);
+      expect(unitsOf(s.build, 'rail').length).toBeLessThan(2);
     }
     expect(worthOf(s)).toBeLessThanOrEqual(start + 1);
   });
@@ -153,7 +202,7 @@ describe('發射與存檔', () => {
     expect(payout(t, hit, 1).total).toBeLessThan(t.bounty * 0.5);
   });
   it('錢不會變負數，熱會累積', () => {
-    const s = { ...rich({ ...T2, parts: { ...T2.parts, power: 'three' } }), money: 0, target: 'visitor' };
+    const s = { ...rich(put(T2, 'three')), money: 0, target: 'visitor' };
     const r = shoot(s, 1.1, () => 0)!;
     expect(r.state.money).toBeGreaterThanOrEqual(0);
     expect(r.shot.fault).toBeGreaterThanOrEqual(0);
@@ -167,7 +216,16 @@ describe('發射與存檔', () => {
     const s = { ...rich(T2), health: 0.5 };
     expect(load(JSON.stringify(s)).state).toEqual(s);
     expect(load('{oops').state).toEqual(newGame());
-    expect(load(JSON.stringify({ ...newGame(), build: { parts: { rail: 'nope' } } })).state.build.parts.rail).toBeNull();
+    expect(load(JSON.stringify({ ...newGame(), build: { items: { rail: { nope: 2 }, cap: { strip: 1 }, power: 7 } } })).state.build).toEqual({ ...newBuild(), slug: { length: 0.002, diameter: 0.0255 } });
+  });
+  it('第二版存檔原封不動轉過來', () => {
+    const old = { ...newGame(), version: 2, health: 0.6, build: {
+      parts: { power: 'diesel', cap: 'rack', shaper: null, rail: 'bolted', armature: null, projectile: 'slug', frame: 'welded', cooling: null },
+      qty: { power: 2, cap: 4, shaper: 1, rail: 3, armature: 1, projectile: 1, frame: 1, cooling: 1 }, slug: { length: 0.1, diameter: 0.01 } } };
+    const { state, note } = load(JSON.stringify(old));
+    expect(note).toBeNull();
+    expect(state.version).toBe(3);
+    expect(state.build).toEqual({ ...newBuild(), items: { ...newBuild().items, power: { diesel: 2 }, cap: { rack: 4 }, rail: { bolted: 3 }, projectile: { slug: 1 }, frame: { welded: 1 } }, slug: { length: 0.1, diameter: 0.01 } });
   });
   it('第一版存檔會原價折現，不會白費', () => {
     const old = { version: 1, money: 500, build: { power: 'diesel', cap: 'rack', rail: 'bolted', projectile: 'slug' }, health: 0.3, best: { can: 1, armour: 0.5 }, target: 'can', shots: 9 };

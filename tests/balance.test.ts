@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PART, type Stats } from '../src/sim/parts';
+import { statsOf } from '../src/sim/parts';
 import { TARGETS } from '../src/sim/targets';
 import { fireGun, hitTarget } from '../src/sim/physics';
 import { newBuild } from '../src/sim/game';
@@ -19,7 +19,7 @@ describe('平衡', () => {
     const best = (id: string) => optimise(newBuild(), 12000, [target(id)], rng(3), 700).build;
     const ceramic = best('ceramic'), spaced = best('spaced');
     const swap = fireGun(ceramic)!, right = fireGun(spaced)!;
-    expect((PART[ceramic.parts.projectile!].stats as Stats['projectile']).hardness).toBeGreaterThan(1000);
+    expect(statsOf(ceramic, 'projectile')!.hardness).toBeGreaterThan(1000);
     expect(hitTarget(spaced, right, target('spaced')).fraction).toBeGreaterThan(hitTarget(ceramic, swap, target('spaced')).fraction);
   }, 40000);
 

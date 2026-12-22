@@ -22,17 +22,20 @@ export interface Part<S extends Slot = Slot> { id: string; slot: S; tier: Tier; 
 export interface Slug { length: number; diameter: number }
 
 export const SLOTS: { id: Slot; name: string; job: string; required: boolean; unit: string | null }[] = [
-  { id: 'power', name: '電源', job: '決定每炮最多充到幾多電。', required: true, unit: '部' },
-  { id: 'cap', name: '電容', job: '儲電後一次過放出，多組並聯會更猛。', required: true, unit: '組' },
+  { id: 'power', name: '電源', job: '決定每炮最多充到幾多電，可混用。', required: true, unit: '部' },
+  { id: 'cap', name: '電容', job: '可混用：高壓組先放電，低壓組接力。', required: true, unit: '組' },
   { id: 'shaper', name: '整形器', job: '壓低電流峰值，回收剩餘能量。', required: false, unit: null },
   { id: 'rail', name: '軌道', job: '逐節駁長，每個接口都有電阻。', required: true, unit: '節' },
   { id: 'armature', name: '電樞', job: '導電推彈，太快或電流太大會起弧。', required: false, unit: null },
   { id: 'projectile', name: '彈芯', job: '揀材料，再調長度和直徑。', required: true, unit: null },
   { id: 'frame', name: '炮架', job: '決定掛位、承重和頂到幾大後座力。', required: false, unit: null },
-  { id: 'cooling', name: '冷卻', job: '每部只覆蓋幾節軌道，長炮要多裝。', required: false, unit: '部' },
+  { id: 'cooling', name: '冷卻', job: '每部只覆蓋幾節軌道，可混用。', required: false, unit: '部' },
 ];
 export const SLOT = Object.fromEntries(SLOTS.map((s) => [s.id, s])) as Record<Slot, (typeof SLOTS)[number]>;
 export const countable = (s: Slot) => SLOT[s].unit !== null;
+/** 可以混用不同款式的部件；軌道要整條同款，彈芯才過得到接口 */
+export type MixSlot = 'power' | 'cap' | 'cooling';
+export const mixable = (s: Slot): s is MixSlot => s === 'power' || s === 'cap' || s === 'cooling';
 
 /** 電容工作電壓按級別固定：試算顯示它對初速影響約 1%，所以不做成玩家數值 */
 export const TIER_VOLTS = [0, 900, 4500, 11000];
@@ -184,32 +187,48 @@ add('cooling', 3, cooling, [
 
 export const PART = Object.fromEntries(PARTS.map((x) => [x.id, x])) as Record<string, Part>;
 
-export type Build = { parts: Record<Slot, string | null>; qty: Record<Slot, number>; slug: Slug };
+/** 每個部件裝了哪些款式、各幾多件。只有 MixSlot 會多於一款 */
+export type Items = Record<Slot, Record<string, number>>;
+export type Build = { items: Items; slug: Slug };
 
 export const COIN: Slug = { length: 0.002, diameter: 0.0255 };
 
 /** 沒裝零件時的代用數值；炮架用磚頭頂住 */
-export const EMPTY: Pick<Stats, 'shaper' | 'armature' | 'frame' | 'cooling'> = {
+export const EMPTY: Pick<Stats, 'shaper' | 'armature' | 'frame'> = {
   shaper: { inductance: 0.3e-6, resistance: 0.7e-3, saturation: 1e12, recovery: 0, weight: 0 },
   armature: { maxCurrent: 90e3, mass: 0, resistance: 0.6e-3, friction: 0.12, maxSpeed: 260 },
   frame: { maxForce: 2e3, load: 45, damping: 0, accuracy: 0.86, bays: 5 },
-  cooling: { factor: 1, rate: 0.6, coverage: 0, drain: 0, weight: 0 },
 };
 
-export function statsOf<S extends Slot>(b: Build, slot: S): Stats[S] | null {
-  const id = b.parts[slot];
+/** 某部件的所有款式，高級在前 */
+export function unitsOf<S extends Slot>(b: Build, slot: S): { part: Part<S>; stats: Stats[S]; n: number }[] {
+  return Object.entries(b.items[slot]).filter(([, n]) => n > 0)
+    .map(([id, n]) => ({ part: PART[id] as Part<S>, stats: PART[id].stats as Stats[S], n }))
+    .sort((x, y) => y.part.tier - x.part.tier || x.part.variant - y.part.variant);
+}
+/** 裝着的（最高級）款式 */
+export const idOf = (b: Build, slot: Slot): string | null => unitsOf(b, slot)[0]?.part.id ?? null;
+export const countOf = (b: Build, id: string) => b.items[PART[id].slot][id] ?? 0;
+export const withCount = (b: Build, id: string, n: number): Build => {
+  const { slot } = PART[id], { [id]: _, ...rest } = b.items[slot];
+  return { ...b, items: { ...b.items, [slot]: n > 0 ? { ...rest, [id]: n } : rest } };
+};
+/** 整個部件換成單一款式；id 為 null 就清空 */
+export const withOnly = (b: Build, slot: Slot, id: string | null, n = 1): Build => ({ ...b, items: { ...b.items, [slot]: id ? { [id]: n } : {} } });
+
+/** 單一款式部件的數值；可混用的部件要用 unitsOf */
+export function statsOf<S extends Exclude<Slot, MixSlot>>(b: Build, slot: S): Stats[S] | null {
+  const id = idOf(b, slot);
   if (id) return PART[id].stats as Stats[S];
   return ((EMPTY as Partial<Stats>)[slot] as Stats[S] | undefined) ?? null;
 }
-export const qtyOf = (b: Build, s: Slot) => (b.parts[s] ? b.qty[s] : 0);
-export const tierOf = (b: Build, s: Slot): Tier => (b.parts[s] ? PART[b.parts[s]!].tier : 0);
+export const qtyOf = (b: Build, s: Slot) => Object.values(b.items[s]).reduce((a, n) => a + n, 0);
+export const tierOf = (b: Build, s: Slot): Tier => { const id = idOf(b, s); return id ? PART[id].tier : 0; };
 
 export const baysTotal = (b: Build) => statsOf(b, 'frame')!.bays;
 export const baysUsed = (b: Build) => SLOTS.reduce((n, s) => n + (s.unit ? qtyOf(b, s.id) : 0), 0);
-export const weightOf = (b: Build) => SLOTS.reduce((w, { id }) => {
-  const st = b.parts[id] && (statsOf(b, id) as { weight?: number });
-  return w + (st ? (st.weight ?? 0) * qtyOf(b, id) : 0);
-}, 0);
+export const weightOf = (b: Build) => SLOTS.reduce((w, { id }) => w + unitsOf(b, id).reduce((a, u) => a + ((u.stats as { weight?: number }).weight ?? 0) * u.n, 0), 0);
+export const priceOf = (b: Build, s: Slot) => unitsOf(b, s).reduce((a, u) => a + u.part.price * u.n, 0);
 
 /** 換材料後把尺寸夾回可調範圍 */
 export function fitSlug(id: string, s: Slug): Slug {
