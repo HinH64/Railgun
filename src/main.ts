@@ -176,12 +176,9 @@ function renderShop(gun: GunResult | null) {
     const parts = PARTS.filter((p) => p.slot === slot && p.tier === tier && !inUse.includes(p));
     if (parts.length) cards.push(el('h2', {}, `第 ${tier} 級`), ...parts.map((p) => card(p, gun)));
   }
-  if (current && resale(state, slot) > 0) {
-    const next = sell(state, slot);
-    cards.push(next
-      ? press(`全部拆走並賣回：+${money(resale(state, slot))}`, () => commit(next, audio.buyClick))
-      : press('先減少件數，才可拆走炮架', () => {}, 'alt', true));
-  }
+  // 單件的部件在卡上拆；多件的才需要一次過全拆
+  const all = countable(slot) && qtyOf(state.build, slot) > 1 ? sell(state, slot) : null;
+  if (all) cards.push(press(`全部拆走並賣回：+${money(resale(state, slot))}`, () => commit(all, audio.buyClick)));
   $('cards').replaceChildren(...cards.filter((c): c is Node => !!c));
 }
 
@@ -255,6 +252,16 @@ function buyButton(part: Part, verb = '', after?: () => void) {
   return b;
 }
 
+/** 使用中的零件：直接在卡上拆走退錢。軌道用加減掣，免費的彈芯沒有得退 */
+function removeButton(part: Part): Kid {
+  const back = resale(state, part.slot), next = part.slot === 'rail' ? null : sell(state, part.slot);
+  if (part.slot === 'rail' || !back) return null;
+  const b = press(next ? '拆走' : '先減件數', () => commit(next, audio.buyClick), 'buy back', !next);
+  if (next) b.append(el('small', {}, `退 ${money(back)}`));
+  b.setAttribute('aria-label', next ? `拆走${part.name}，退 ${money(back)}` : `先減少件數，才可拆走${part.name}`);
+  return b;
+}
+
 /** 某部件裝了幾多款 */
 const qtyKinds = (s: Slot) => unitsOf(state.build, s).length;
 
@@ -262,7 +269,7 @@ function card(part: Part, gun: GunResult | null) {
   const own = countOf(state.build, part.id) > 0, mix = mixable(part.slot);
   const rows = HEADLINE[part.slot].map((k) => rowsOf(part.slot).find((r) => r.key === k)!);
   return el('article', { className: own ? 'own' : '' },
-    el('div', {}, el('h3', {}, part.name), el('p', {}, part.note)), !(own && mix) && buyButton(part),
+    el('div', {}, el('h3', {}, part.name), el('p', {}, part.note)), !(own && mix) && (own ? removeButton(part) : null) || (!(own && mix) && buyButton(part)),
     el('dl', {}, ...rows.map((r) => pair(r.label, r.format(statOf(part, r.key as string))))),
     own && mix && stepper(part),
     el('footer', {}, own && !mix ? el('span', {}) : effect(part, gun) || el('span', {}), press(own && qtyKinds(part.slot) < 2 ? '全部數值' : '詳細比較', () => openCompare(part), 'more')));
@@ -499,6 +506,7 @@ function finish(shot: Shot) {
     ? `衝擊強度只有${target.name}障壁的 ${(hit.shieldRatio! * 100).toPrecision(2)}%。`
     : hit.cleared ? `初速 ${sig(gun.velocity)} m/s，穿出後仍有 ${sig(hit.exitVelocity)} m/s。`
       : `初速 ${sig(gun.velocity)} m/s，還差 ${mm(hit.total - hit.depth)} mm 才全部射穿。`;
+  if (!hit.cleared && !bounced) box.querySelector('.why')!.textContent += bottleneck(shot.build, gun, state.health);
   if (fault) box.querySelector('.why')!.textContent += '有一組「' + blown + '」爆了，今炮少了電。';
   box.querySelector('dl')!.replaceChildren(...([
     pair('影片觀看', count(shot.views)),

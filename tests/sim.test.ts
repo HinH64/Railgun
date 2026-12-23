@@ -256,6 +256,26 @@ describe('發射與存檔', () => {
     expect(r.shot.fault).toBeGreaterThanOrEqual(0);
     expect(r.state.heat).toBeGreaterThan(0);
   });
+  it('第一筆 $80 夠過汽水罐：任何一款電容都得，買錯可以全額退', () => {
+    const first = { ...shoot(newGame(), 1, () => 0.5)!.state, encore: null };
+    expect(first.money).toBe(80);
+    expect(targetOf(first).id).toBe('can');
+    expect(shoot(first, 1, () => 0.5)!.shot.hit.cleared).toBe(false); // 起步炮未夠力
+    for (const id of ['salvage', 'camera', 'desktop']) expect(shoot(buy(first, PART[id])!, 0.88, () => 0.5)!.shot.hit.cleared, id).toBe(true);
+    const wrong = PARTS.filter((p) => p.price > 0 && p.price <= 80 && !['cap', 'rail'].includes(p.slot));
+    expect(wrong.length).toBeGreaterThan(8);
+    for (const p of wrong) {
+      const back = sell(shoot(buy(first, p)!, 0.9, () => 0.5)!.state, p.slot)!;
+      expect(back.build.items[p.slot], p.id).toEqual(newBuild().items[p.slot]);
+      expect(back.money, p.id).toBeGreaterThanOrEqual(80);
+    }
+  });
+  it('賣走必要零件再買其他，不能反覆領資助', () => {
+    let s: GameState = newGame();
+    for (const slot of ['cap', 'rail'] as const) s = sell(s, slot)!;
+    s = buy(s, PART.battery)!;
+    expect(bailout(s)).toBeNull(); // 賣走電池就有錢買回
+  });
   it('破產又缺零件時會補助', () => {
     expect(bailout({ ...newGame(), money: 3, build: bareBuild() })!.money).toBe(PART.salvage.price + PART.strip.price);
     expect(bailout(newGame())).toBeNull();

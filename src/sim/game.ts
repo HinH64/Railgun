@@ -173,7 +173,9 @@ export function shoot(s: GameState, charge: number, rnd: () => number): { state:
 export function bailout(s: GameState): GameState | null {
   if (canFire(s.build)) return null;
   const need = (qtyOf(s.build, 'cap') ? 0 : PART.salvage.price) + (qtyOf(s.build, 'rail') ? 0 : PART.strip.price);
-  return s.money < need ? { ...s, money: need } : null;
+  // 有其他零件可以賣就不資助，否則賣走電容再買別的就能無限領錢
+  const assets = SLOTS.reduce((m, { id }) => m + resale(s, id), s.money);
+  return assets < need ? { ...s, money: need } : null;
 }
 
 // ---------- 存檔 ----------
