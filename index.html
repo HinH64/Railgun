@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>磁軌工房</title>
-<meta name="claude:search" content="磁軌工房 is a 3D railgun building game in Traditional Chinese. The player combines 72 parts across eight slots, buys power units, capacitor banks and rail sections by quantity, compares 41 part stats, shapes the projectile, holds a button to charge, fires at targets from a soda can to thick armour plate, and spends the bounty on better parts. Low-poly desert test range look, similar in feel to Besiege. Also: railgun simulator, physics tinkering game, upgrade shooter.">
+<meta name="claude:search" content="磁軌工房 is a 3D railgun building game in Traditional Chinese. The player combines 72 parts across eight slots, buys power units, capacitor banks and rail sections by quantity, compares 41 part stats, shapes the projectile, runs a firing ritual (load, close the breaker, charge, lift the safety cover, fire), films each shot, and takes viewer comments as requests, from cardboard and rows of soda cans to a fridge, a safe and battleship armour. Ad money buys better parts. Low-poly desert test range look, similar in feel to Besiege. Also: railgun simulator, physics tinkering game, upgrade shooter.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@600;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap">
 <link rel="stylesheet" href="/src/style.css">
 </head>
@@ -12,6 +12,7 @@
 <div id="app">
   <header>
     <h1>磁軌工房</h1>
+    <p id="views"></p>
     <p id="money" aria-live="polite"></p>
     <button id="mute" class="quiet" aria-pressed="false">靜音</button>
     <button id="reset" class="quiet">重新開始</button>
@@ -19,7 +20,7 @@
 
   <main id="stage">
     <canvas id="view" aria-label="3D 電磁炮工作台，拖動可旋轉，點部件可更換"></canvas>
-    <nav id="targets" aria-label="選擇目標"></nav>
+    <nav id="targets" aria-label="觀眾留言"></nav>
     <p id="hint"></p>
     <button id="summary">總表</button>
     <div id="depth" hidden><b></b><span></span></div>
@@ -27,6 +28,7 @@
       <h2></h2>
       <p class="why"></p>
       <dl></dl>
+      <blockquote id="reply" hidden></blockquote>
       <div class="row"><button id="again" class="primary">返回工作台</button></div>
     </section>
     <div id="toast" role="status" hidden></div>
@@ -34,7 +36,15 @@
 
   <section id="console">
     <dl id="gauges"></dl>
-    <button id="fire"><i></i><span>按住充電</span><small>放手發射</small></button>
+    <div id="ritual" role="group" aria-label="發射程序">
+      <button id="r-load"><span class="slot"><i></i></span><b>裝彈</b></button>
+      <button id="r-power"><span class="knife"><i></i></span><b>合閘</b></button>
+      <button id="r-charge">
+        <svg viewBox="0 0 120 64" aria-hidden="true"><path class="dial" d="M10 58A50 50 0 0 1 110 58" pathLength="100"/><path class="danger" d="M10 58A50 50 0 0 1 110 58" pathLength="100"/><path class="needle" d="M58.5 58L60 14L61.5 58Z"/><circle cx="60" cy="58" r="5"/></svg>
+        <output>0%</output><b>按住充電</b>
+      </button>
+      <button id="r-fire"><span class="big"></span><span class="cover"></span><b>揭保險蓋</b></button>
+    </div>
   </section>
 
   <aside id="shop">

@@ -1,18 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { statsOf } from '../src/sim/parts';
-import { TARGETS } from '../src/sim/targets';
+import { stack } from '../src/sim/targets';
 import { fireGun, hitTarget } from '../src/sim/physics';
 import { newBuild } from '../src/sim/game';
 import { optimise, play, rng } from './bot';
 
-const target = (id: string) => TARGETS.find((t) => t.id === id)!;
+const target = (id: string) => (id === 'spaced' ? stack('rha', 6, 30000) : stack(id, 1, 14000));
 
 describe('平衡', () => {
   it('機械人由零開始，能在合理炮數內打穿厚裝甲', () => {
-    const { cleared } = play(130, 5);
-    expect(cleared.can).toBeLessThanOrEqual(10);
-    expect(cleared.steel).toBeLessThanOrEqual(45);
-    expect(cleared.armour).toBeGreaterThan(20);
+    const { cleared } = play(90, 5);
+    expect(cleared.paperx1).toBe(1);
+    expect(cleared.canx10).toBeLessThanOrEqual(12);
+    expect(cleared.steelx1).toBeLessThanOrEqual(30);
+    expect(cleared.armourx3).toBeGreaterThan(25);
   }, 40000);
 
   it('不同目標需要不同砌法', () => {

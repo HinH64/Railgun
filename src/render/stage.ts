@@ -1,12 +1,12 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { SLOTS, idOf, type Build, type Slot } from '../sim/parts';
+import { SLOTS, idOf, type Build, type Slot, tierOf } from '../sim/parts';
 import type { Shot } from '../sim/game';
 import type { Target } from '../sim/targets';
 import { Bolts, Chips, Domes, GLOW, PUFF, Particles, STREAK, machCone, noiseTex, rand, spread, type V } from './fx';
-import { MATERIALS } from '../sim/targets';
+import { isSoft } from '../sim/targets';
 import { AXIS, buildCables, buildSlot, layout, railLength, slotKey, slugMesh, slugSize } from './gun';
-import { M, box, cyl, dispose } from './kit';
+import { M, box, cyl, group, dispose } from './kit';
 import { Post } from './post';
 import { buildTarget, type TargetModel } from './target';
 
@@ -64,6 +64,16 @@ export class Stage {
   private calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   /** 0..1.2，充電時的亮度 */
   charge = 0;
+  /** 1 = 插蘇，2 = 電閘，3 = 主電閘；級數越高，開炮儀式越隆重 */
+  rank = 1;
+  private lit = 0;
+  private closed = false;
+  private armed = false;
+  private sinceBreaker = 9;
+  private round: { o: T.Object3D; t: number } | null = null;
+  private alarm = new T.PointLight('#ff2a14', 0, 16, 1.2);
+  private beacon!: T.Group;
+  private dome = new T.MeshStandardMaterial({ color: '#c02616', roughness: 0.3, emissive: '#ff2a14', emissiveIntensity: 0.1 });
   /** 快轉 */
   speed = 1;
 
@@ -83,7 +93,10 @@ export class Stage {
     sun.shadow.bias = -0.0006;
     sun.shadow.normalBias = 0.03;
     this.sun = sun;
-    this.scene.add(sun, sun.target, this.flash, this.ember, this.fx.mesh, this.chips.mesh, this.bolts.mesh, this.domes.group, this.cone);
+    this.beacon = group(cyl(0.035, 1.9, M.steel, [0, 0.95, 0]), cyl(0.13, 0.06, M.dark, [0, 1.93, 0]), cyl(0.11, 0.2, this.dome, [0, 2.06, 0], 'y', 0.08));
+    this.beacon.position.set(-0.35, 0, -1.15);
+    this.gun.add(this.beacon);
+    this.scene.add(this.alarm, sun, sun.target, this.flash, this.ember, this.fx.mesh, this.chips.mesh, this.bolts.mesh, this.domes.group, this.cone);
     this.post = new Post(this.renderer, this.scene, this.camera);
 
     this.scenery();
@@ -225,7 +238,9 @@ export class Stage {
   private wide(need = 1.75) { return Math.max(1, (need / this.camera.aspect) * (Math.tan((19 * Math.PI) / 180) / Math.tan((this.fov * Math.PI) / 360))); }
   private homePose() {
     const at = this.build ? layout(this.build) : { left: -4, right: 2 }, cx = (at.left + at.right) / 2, d = (4.6 + (at.right - at.left) * 0.88) * this.wide();
-    return { look: new T.Vector3(cx, 1.25, 0), pos: new T.Vector3(cx - d * 0.3, 0.95 + d * 0.2, d * 0.9) };
+    // 上面有留言卡片，直向畫面把炮放低一點
+    const up = this.camera.aspect < 1.5 ? d * 0.09 : d * 0.03;
+    return { look: new T.Vector3(cx, 1.25 + up, 0), pos: new T.Vector3(cx - d * 0.3, 0.95 + d * 0.2, d * 0.9) };
   }
   private frameHome(snap: boolean) {
     const { look, pos } = this.homePose();
@@ -236,6 +251,8 @@ export class Stage {
 
   setBuild(build: Build) {
     const prev = this.build;
+    this.rank = Math.max(1, tierOf(build, 'power'));
+    this.beacon.visible = this.rank > 1;
     this.build = structuredClone(build);
     for (const { id } of SLOTS) {
       if (prev && slotKey(prev, id) === slotKey(build, id)) continue;
@@ -261,6 +278,64 @@ export class Stage {
     }
     this.select(this.selected);
   }
+
+  // ---------- 開炮儀式 ----------
+  /** 彈芯由架上飛入炮膛 */
+  load() {
+    this.unload();
+    const id = idOf(this.build!, 'projectile')!, o = slugMesh(id, this.build!.slug);
+    o.scale.setScalar(1.15);
+    this.stand(false);
+    this.scene.add(o);
+    this.round = { o, t: 0 };
+  }
+  /** 合閘：燈由電源一路亮到炮口 */
+  breaker() { this.closed = true; this.sinceBreaker = 0; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.2 + 0.08 * this.rank); }
+  /** 跳掣：電閘彈開，彈芯仍在膛內 */
+  trip() { this.closed = false; this.charge = 0; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.4); }
+  arm() { this.armed = true; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.2); }
+  private stand(on = true) { const s = this.slots.get('projectile')?.children[0]; if (s) s.visible = on; }
+  private unload() { if (this.round) { dispose(this.round.o); this.scene.remove(this.round.o); this.round = null; } this.stand(); }
+  /** 全部還原：未裝彈、斷電 */
+  reset() { this.unload(); this.closed = this.armed = false; this.charge = 0; this.alarm.intensity = 0; }
+
+  private ceremony(real: number) {
+    if (this.round && this.round.t < 1) {
+      const r = this.round, was = r.t, len = slugSize(idOf(this.build!, 'projectile')!, this.build!.slug).len;
+      r.t = Math.min(1, r.t + real * 1.9);
+      // 先升到膛口旁，再橫向撞入
+      const a = ease(clamp(r.t / 0.6)), b = clamp((r.t - 0.6) / 0.4) ** 3;
+      // 大炮的彈芯相對很細，飛行途中放大、升高才看得清
+      const big = Math.min(2.2, railLength(this.build!) * 0.22);
+      r.o.scale.setScalar(1.15 + Math.sin(Math.min(1, r.t) * Math.PI) * big);
+      r.o.position.set(1.75 + (0.35 + len * 0.4 - 1.75) * a, 0.85 + (AXIS - 0.85) * a + Math.sin(a * Math.PI) * 0.7 + big * 0.42 * (a - b), 1.75 + (0.75 - 1.75) * a - 0.75 * b);
+      if (r.t < 1 && !this.calm) this.fx.emit({ kind: GLOW, at: r.o.position, size: [0.35 + big * 0.35, 0.1], life: 0.12, hot: [1.6, 1.1, 0.5] });
+      if (was < 1 && r.t === 1) {
+        this.recoilV -= 1.3; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.34);
+        this.fx.burst(12, () => ({ kind: PUFF, at: { x: rand(0.1, 0.6), y: AXIS + spread(0.2), z: 0.15 }, v: [spread(0.6), rand(-0.2, 0.6), rand(0.4, 1.8)], size: [0.05, rand(0.15, 0.4)], life: rand(0.4, 0.9), tint: STEAM, alpha: 0.4, drag: 2.5 }));
+        this.sparks({ x: 0.3, y: AXIS, z: 0.2 }, 14, 1, 4, 1, 0.7, 0.01);
+      }
+    }
+    if (this.round && this.round.t === 1) this.round.o.position.x += this.recoil * 0.1;
+    const was = this.sinceBreaker, at = this.build && layout(this.build);
+    this.sinceBreaker += real;
+    if (this.closed && at && !this.calm) {
+      const p = at.power[0], c = at.cap[Math.floor(at.cap.length / 2)] ?? [-1.6, 0], hop = (t: number, a: V, b: V) => { if (was <= t && this.sinceBreaker > t) for (let i = 0; i < 2 + this.rank; i++) this.bolts.zap(a, b, 0.02 + 0.008 * this.rank, CYAN, 0.2, 0.14); };
+      hop(0.02, { x: p[0], y: 0.9, z: p[1] + 0.3 }, { x: c[0], y: 1, z: c[1] + 0.3 });
+      hop(0.2, { x: c[0], y: 1, z: c[1] + 0.3 }, { x: 0, y: AXIS, z: 0.2 });
+      hop(0.38, { x: 0, y: AXIS, z: 0.15 }, { x: at.muzzle, y: AXIS, z: 0.15 });
+      if (was <= 0.02 && this.sinceBreaker > 0.02) this.sparks({ x: p[0], y: 1, z: p[1] + 0.4 }, 16 + 14 * this.rank, 1, 5, 1, 0.9, 0.012);
+    }
+    const flick = this.sinceBreaker < 0.75 && !this.calm ? (Math.random() < 0.55 ? 0.15 : 1) : 1;
+    this.lit += ((this.closed ? 1 : 0) - this.lit) * (1 - Math.exp(-real * 9));
+    this.lamp = this.lit * flick;
+    // 警號燈
+    const spin = this.calm ? 0.6 : Math.max(0, Math.sin(this.clock * 9)) ** 2, on = this.armed && this.rank > 1 && !this.update;
+    this.dome.emissiveIntensity = on ? 0.6 + spin * 9 : 0.1;
+    this.alarm.intensity = on ? 6 + spin * 34 : 0;
+    this.alarm.position.set(0.4, 2.3, 1.7);
+  }
+  private lamp = 0;
 
   select(slot: Slot | null) {
     this.selected = slot;
@@ -331,9 +406,26 @@ export class Stage {
     for (let i = 0; i < n; i++) { const v = speed * rand(0.3, 1.1); this.chips.emit({ x: at.x, y: at.y + spread(0.2), z: at.z + spread(0.2) }, [dir * v * rand(0.4, 1), spread(v * 0.6) + v * 0.35, spread(v * 0.7) + v * 0.1], size * rand(0.5, 1.3), color, stretch); }
   }
 
+  /** 各種目標自己的碎屑：汽水、瓜汁、木屑、紙碎、隔熱棉、混凝土粉…… dir 為 ±1，n 是份量 */
+  private splash(id: string, at: V, dir: number, P: number, n: number) {
+    const wet = (count: number, tint: [number, number, number], size: number, speed: number, alpha = 0.85) => this.fx.burst(count * n, () => ({ kind: PUFF, at, v: [dir * rand(0.5, speed), rand(-1, speed * 0.8), spread(speed * 0.8)], size: [0.06, size * rand(0.5, 1.4)], life: rand(0.45, 1.2), tint, alpha, drag: 1.5, gravity: 7 }));
+    const dust = (count: number, tint: [number, number, number], size: number) => this.fx.burst(count * n, () => ({ kind: PUFF, at, v: [dir * rand(0.5, 6), spread(4), spread(4)], size: [0.14, size * rand(0.5, 1.4)], life: rand(0.7, 1.7), tint, alpha: 0.5, drag: 2.4 }));
+    if (id === 'can') wet(44, [0.92, 0.74, 0.5], 0.3, 7 + 2 * P);
+    else if (id === 'melon') { wet(60, [0.72, 0.09, 0.06], 0.42, 7 + 5 * P); this.debris(at, 34 * n, dir, 6 + 5 * P, 0.09, '#d8402f'); this.debris(at, 10 * n, dir, 6, 0.03, '#2a1b16'); this.debris(at, 8 * n, dir, 6 + 4 * P, 0.07, '#4f8a3c'); }
+    else if (id === 'paper') { this.debris(at, 34 * n, dir, 5 + 5 * P, 0.07, '#c8985c', 1.6); dust(8, [0.72, 0.55, 0.36], 0.5); }
+    else if (id === 'wood') { this.debris(at, 32 * n, dir, 7 + 4 * P, 0.075, '#d79a5c', 3.2); dust(18, [0.75, 0.55, 0.34], 0.9); }
+    else if (id === 'fridge') { this.debris(at, 26 * n, dir, 6 + 6 * P, 0.09, '#efe3c0'); this.debris(at, 16 * n, dir, 8 + 5 * P, 0.07, '#8fcabb'); dust(14, [0.9, 0.86, 0.74], 0.8); }
+    else if (id === 'safe') { this.debris(at, 26 * n, dir, 6 + 7 * P, 0.1, '#a9a298'); dust(26, [0.66, 0.62, 0.56], 1.3); }
+    else this.debris(at, (24 + 30 * P) * n, dir, 7 + 9 * P, 0.06 + 0.05 * P, id === 'ceramic' ? '#e9e2d3' : id === 'steel' ? '#7f8f96' : '#5b6358');
+  }
+
   /** 播放一炮；動畫跑完後呼叫 hooks.end，鏡頭會停在目標前，直到 home() */
   play(shot: Shot, hooks: ShotHooks) {
     this.resetTarget();
+    this.unload();
+    this.stand(false);
+    this.armed = false;
+    this.charge = 0;
     this.speed = 1;
     this.orbit.enabled = false;
     this.frame.visible = false;
@@ -349,8 +441,8 @@ export class Stage {
     this.slug = slug;
     this.scene.add(slug);
     const muzzle = railLength(shot.build), P = 0.22 + 0.78 * clamp(Math.log10(gun.kinetic + 1) / 6.2);
-    const mach = gun.velocity / 343, soft = target.id === 'wood' || target.id === 'can';
-    const heat = target.id === 'can' ? 0 : clamp(0.28 + hit.impactVelocity / 1500), bore = Math.max(0.1, shape.r * scale * 1.45);
+    const mach = gun.velocity / 343, id = target.id, soft = isSoft(target.layers[0].material);
+    const heat = soft && id !== 'wood' ? 0 : clamp(0.28 + hit.impactVelocity / 1500), bore = Math.max(0.1, shape.r * scale * 1.45);
     let phase: 'rail' | 'exit' | 'flight' | 'near' | 'impact' | 'bounce' | 'after' = 'rail', t = 0, layer = -1, ended = false, struck = false;
     const from = new T.Vector3(), v = new T.Vector3();
     const go = (p: typeof phase) => { phase = p; t = 0; from.copy(slug.position); };
@@ -367,12 +459,21 @@ export class Stage {
       }
       return model.spans.at(-1)![1];
     };
+    const toMm = (x: number) => {
+      let mm = 0;
+      for (let i = 0; i < target.layers.length; i++) {
+        const [a, b] = model.spans[i];
+        if (x < b) return mm + target.layers[i].mm * clamp((x - a) / (b - a));
+        mm += target.layers[i].mm;
+      }
+      return mm;
+    };
     const bounced = hit.shieldRatio !== null && hit.shieldRatio < 1, end = model.spans.at(-1)![1], back = TARGET_X + toX(hit.depth);
-    const stuff = target.id === 'can' ? '#e2452b' : MATERIALS[target.layers[0].material].color;
 
     const camTarget = (orbit = 0) => {
       if (target.shield) { const d = 21 * this.wide(1.45); this.look.set(TARGET_X + 2.2, 5.2, 0); this.want.set(TARGET_X - d * 0.62, AXIS + 0.9, d * 0.74); return; }
-      const w = end * 0.5, d = (3.9 + end * 0.66) * this.wide(1.5), a = 0.32 - orbit;
+      // 太長的一列裝不下，鏡頭跟着彈芯走
+      const view = Math.min(end, 4.6), w = end > view ? T.MathUtils.clamp(slug.position.x - TARGET_X + 0.6, view / 2, end - view / 2) : end / 2, d = (3.9 + view * 0.66) * this.wide(1.5), a = 0.32 - orbit;
       this.look.set(TARGET_X + w, AXIS + 0.12, 0);
       this.want.set(TARGET_X + w - Math.sin(a) * d, AXIS + d * 0.16, Math.cos(a) * d);
     };
@@ -467,7 +568,7 @@ export class Stage {
           this.post.shock(m, 5 * P + 1.5, 0.03 + 0.05 * P, 0.65);
           this.dustRing({ x: TARGET_X - 0.2, y: 0, z: 0.5 }, 14 + 20 * P, 2 + 5 * P, 0.5 + 0.7 * P);
           this.stop(0.09 + 0.07 * P);
-          model.pierce(target.id === 'can' ? 0 : -1, P);
+          model.pierce(-1, P);
           if (bounced) {
             model.pierce(0, P); model.shield!.ping(P);
             this.domes.pop(m, 5, 0.8, 1.6);
@@ -479,27 +580,23 @@ export class Stage {
             go('bounce');
             return;
           }
-          if (target.id === 'can') {
-            // 汽水噴出來
-            fx.burst(50, () => ({ kind: PUFF, at: m, v: [-rand(1, 7), rand(1, 7), spread(4)], size: [0.05, rand(0.12, 0.4)], life: rand(0.4, 1), tint: [0.9, 0.72, 0.5], alpha: 0.8, drag: 1.5, gravity: 7 }));
-          } else if (target.id === 'wood') {
-            this.debris(m, 26, -1, 6 + 5 * P, 0.07, '#d79a5c', 3);
-            fx.burst(16, () => ({ kind: PUFF, at: m, v: [-rand(0.5, 4), spread(2.5), spread(2.5)], size: [0.12, rand(0.4, 1)], life: rand(0.6, 1.4), tint: [0.75, 0.55, 0.34], alpha: 0.5, drag: 2.6 }));
+          if (soft) {
+            this.splash(id, m, -1, P, 1);
           } else {
             // 濺射冠：熔融金屬向後反噴
             fx.emit({ kind: GLOW, at: m, size: [0.7 * P, 2 * P], life: 0.1, hot: [7, 4.4, 2], cool: 2 });
             this.domes.pop(m, 1 + 2.6 * P, 0.45, 1.3);
             this.sparks(m, 70 + 150 * P, -1, 7 + 17 * P, 0.85, 1, 0.022);
             this.fire(m, 14 + 26 * P, () => [-rand(1, 9) * P, spread(6) * P, spread(6) * P], 0.35 + 0.6 * P, 0.7);
-            this.debris(m, 10 + 16 * P, -1, 5 + 7 * P, 0.05 + 0.04 * P, stuff);
+            this.splash(id, m, -1, P, 0.4);
           }
           this.pace = 0.3;
           go('impact');
         }
       } else if (phase === 'impact') {
         // ---- 穿甲：慢鏡鑽入 ----
-        const dur = target.id === 'can' ? 0.35 : 0.8 + target.layers.length * 0.2, k = clamp(t / dur), p = hit.cleared ? k ** 1.15 : 1 - (1 - k) ** 2.4;
-        const mm = hit.depth * p, dx = toX(mm);
+        const far = back - TARGET_X, dur = Math.min(3.4, id === 'paper' || id === 'can' ? 0.3 + far * 0.17 : 0.8 + far * 0.42 + target.layers.length * 0.08), k = clamp(t / dur), p = hit.cleared ? k ** 1.15 : 1 - (1 - k) ** 2.4;
+        const dx = far * p, mm = k === 1 ? hit.depth : Math.min(hit.depth, toMm(dx));
         this.pace = 0.3 + 0.25 * k;
         this.punch = -3 * (1 - k);
         camTarget(0.4 * k);
@@ -520,16 +617,17 @@ export class Stage {
             const e = { x: TARGET_X + model.spans[now - 1][1], y: AXIS, z: 0.05 };
             model.pierce(now - 1, P);
             this.hit(0.25 + 0.2 * P, soft ? 0.04 : 0.16 * P, 2);
-            if (target.id === 'wood') this.debris(e, 14, 1, 7, 0.07, '#d79a5c', 3);
-            else if (!soft) { this.sparks(e, 40 + 60 * P, 1, 6 + 10 * P, 0.6, 1); this.debris(e, 8, 1, 6, 0.06, MATERIALS[target.layers[now - 1].material].color); fx.emit({ kind: GLOW, at: e, size: [0.6, 2 * P], life: 0.2, hot: [8, 4, 1.6] }); }
-            this.stop(0.035);
+            const whole = now % target.per === 0; // 整件打穿
+            if (soft) this.splash(id, e, 1, P, whole ? 0.8 : 0.3);
+            else { const n = whole && target.n > 1 ? 1.3 : 0.7; this.sparks(e, (40 + 60 * P) * n, 1, 6 + 10 * P, 0.6, 1); this.splash(id, e, 1, P, 0.35 * n); fx.emit({ kind: GLOW, at: e, size: [0.6, 2 * P], life: 0.2, hot: [8, 4, 1.6] }); if (whole) this.fire(e, 8 + 14 * P, () => [rand(1, 7) * P, spread(5) * P, spread(5) * P], 0.35 + 0.5 * P, 0.7); }
+            this.stop(target.layers.length > 8 ? 0.015 : 0.035);
           }
           layer = now;
           hooks.layer(now);
         }
         const fade = hit.cleared ? 1 : 1 - k * 0.85;
-        if (target.id === 'wood') this.every('drill', 40 * fade, rt, () => this.debris(m, 1, -1, 4, 0.05, '#e0b078', 2.4));
-        else if (!soft) {
+        if (soft) { if (id === 'wood' || id === 'melon') this.every('drill', 40 * fade, rt, () => this.debris(m, 1, -1, 4, 0.05, id === 'wood' ? '#e0b078' : '#d8402f', id === 'wood' ? 2.4 : 1)); }
+        else {
           this.every('drill', (100 + 120 * P) * fade, rt, () => this.sparks(m, 1, -1, 5 + 9 * P, 0.7, 0.7 + 0.3 * heat));
           this.every('melt', 34 * heat * fade, rt, () => fx.emit({ kind: PUFF, at: { x: m.x - rand(0.3), y: AXIS + spread(0.1), z: 0.1 }, v: [-rand(0.4, 2), rand(0.3, 2), rand(0.6, 2)], size: [0.06, rand(0.25, 0.6)], life: rand(0.25, 0.7), heat: 0.75 * heat, cool: 3, tint: SMOKE, alpha: 0.4, drag: 2.4, gravity: -1.4 }));
         }
@@ -544,12 +642,11 @@ export class Stage {
             this.flare = soft ? 0.1 : 0.5 * P;
             this.post.shock(e, 6 * P + 2, 0.035 + 0.045 * P, 0.7);
             this.domes.pop(e, 1.5 + 4 * P, 0.6, soft ? 0.4 : 1.4);
-            if (target.id === 'wood') { this.debris(e, 50, 1, 10, 0.08, '#d79a5c', 3.4); fx.burst(26, () => ({ kind: PUFF, at: e, v: [rand(0.5, 7), spread(4), spread(4)], size: [0.15, rand(0.5, 1.4)], life: rand(0.7, 1.7), tint: [0.75, 0.55, 0.34], alpha: 0.5, drag: 2.4 })); }
-            else if (target.id === 'can') fx.burst(60, () => ({ kind: PUFF, at: e, v: [rand(1, 9), rand(0, 7), spread(5)], size: [0.05, rand(0.12, 0.45)], life: rand(0.5, 1.2), tint: [0.9, 0.72, 0.5], alpha: 0.8, drag: 1.4, gravity: 7 }));
+            if (soft) this.splash(id, e, 1, P, 1.6);
             else {
               this.sparks(e, 110 + 190 * P, 1, 9 + 22 * P, 0.7, 1.05, 0.024);
               this.fire(e, 24 + 40 * P, () => [rand(1, 14) * P, spread(8) * P, spread(8) * P], 0.5 + 0.9 * P, 1);
-              this.debris(e, 26 + 30 * P, 1, 8 + 9 * P, 0.07 + 0.05 * P, stuff);
+              this.splash(id, e, 1, P, 1);
               fx.emit({ kind: GLOW, at: e, size: [0.8, 3 * P], life: 0.12, hot: [7, 4.2, 1.8], cool: 2 });
             }
             this.dustRing({ x: back, y: 0, z: 0.3 }, 18 + 26 * P, 3 + 6 * P, 0.7 + 0.8 * P);
@@ -580,9 +677,9 @@ export class Stage {
           this.pace = k < 0.5 ? 0.16 + k * 0.3 : 1;
           slug.visible = slug.position.x < CLIFF_X;
           slug.position.x += rt * (k < 0.5 ? 9 : 60);
-          const d = (4.6 + end * 0.7) * this.wide(1.5);
+          const view = Math.min(end, 5), d = (4.6 + view * 0.7) * this.wide(1.5);
           this.look.set(TARGET_X + end + 2 + 3 * P, AXIS + 0.5, -0.8);
-          this.want.set(TARGET_X + end * 0.5 - d * 0.62, AXIS + d * 0.24, d * 0.8);
+          this.want.set(TARGET_X + end - view * 0.5 - d * 0.62, AXIS + d * 0.24, d * 0.8);
           if (!struck && k > 1.05 && P > 0.6 && !soft) {
             struck = true;
             hooks.far();
@@ -624,6 +721,7 @@ export class Stage {
     this.speed = this.pace = 1;
     this.freeze = this.punch = 0;
     this.homing = true;
+    this.reset();
     if (this.slug) { dispose(this.slug); this.slug = null; }
     this.cone.visible = false;
     this.ember.intensity = 0;
@@ -662,7 +760,7 @@ export class Stage {
       if (this.homing && this.camera.position.distanceTo(this.want) < 0.06) this.arrive();
     } else this.orbit.update();
     const q = clamp(this.charge, 0, 1.4), pull = this.update || this.calm ? 0 : clamp(q) ** 2;
-    if (!this.update) this.punch = -6 * pull;
+    if (!this.update) this.punch = -6 * pull - (this.armed && !this.calm ? 3 : 0);
     const fov = this.fov + this.punch;
     if (Math.abs(this.camera.fov - fov) > 0.02) { this.camera.fov += (fov - this.camera.fov) * (1 - Math.exp(-real * 14)); this.camera.updateProjectionMatrix(); }
     if (pull) this.trauma = Math.max(this.trauma, 0.32 * pull + (q > 1 ? 0.14 : 0));
@@ -686,8 +784,9 @@ export class Stage {
     this.gun.position.x = this.recoil;
     if (!this.update) M.rail.emissiveIntensity = Math.max(clamp(q) ** 2 * 0.7, M.rail.emissiveIntensity - real * 0.9);
     this.flash.intensity *= Math.exp(-dt * 9 - rt0 * 5);
-    M.lamp.emissiveIntensity = 0.25 + q * 4 + (q > 1 ? rand(3) : 0);
-    this.gun.traverse((o) => { if (o.userData.spin) o.rotation.z += dt * (6 + q * 34); });
+    M.lamp.emissiveIntensity = 0.05 + this.lamp * 1.1 + q * 4 + (q > 1 ? rand(3) : 0);
+    this.gun.traverse((o) => { if (o.userData.spin) o.rotation.z += dt * (1 + this.lit * 9 + q * 30); });
+    this.ceremony(real);
     if (!this.update) this.charging(q, real);
     if (this.pop) {
       this.pop.t += real * 3.2;
@@ -704,7 +803,7 @@ export class Stage {
     this.domes.update(rt0 * Math.max(0.35, this.pace));
     this.flare *= Math.exp(-rt0 * 5);
     this.white *= Math.exp(-real * 22);
-    const dim = 1 - 0.5 * clamp(q) ** 1.3, p = this.post;
+    const dim = (1 - 0.5 * clamp(q) ** 1.3) * (this.armed && !this.update ? 0.72 : 1), p = this.post;
     p.exposure = dim + this.flare * 0.25;
     this.fx.light = 0.8;
     p.vignette = 0.28 + 0.5 * clamp(q) + (this.update ? 0.18 : 0);

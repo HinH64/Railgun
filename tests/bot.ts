@@ -1,7 +1,8 @@
 import { PARTS, SLOTS, baysTotal, baysUsed, countOf, countable, fitSlug, idOf, mixable, priceOf, qtyOf, unitsOf, withCount, withOnly, type Build, type Slot } from '../src/sim/parts';
-import { TARGETS, type Target } from '../src/sim/targets';
+import type { Target } from '../src/sim/targets';
+import { targetFor } from '../src/sim/requests';
 import { fireGun, hitTarget } from '../src/sim/physics';
-import { bailout, newBuild, newGame, payout, repair, repairCost, resale, shoot, worth, type GameState } from '../src/sim/game';
+import { asksOf, bailout, newBuild, newGame, payout, repair, repairCost, resale, shoot, worth, type GameState } from '../src/sim/game';
 
 export const rng = (seed: number) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 
@@ -68,25 +69,25 @@ export function play(maxShots: number, seed = 5, log?: (s: string) => void) {
   const rnd = rng(seed);
   let s: GameState = newGame(), shopped = 0;
   const cleared: Record<string, number> = {};
-  while (s.shots < maxShots && !cleared.armour) {
+  while (s.shots < maxShots && !cleared.armourx3) {
     s = bailout(s) ?? s;
     if (s.health < 0.5 && repairCost(s) <= s.money * 0.7) s = repair(s) ?? s;
     const wealth = s.money + SLOTS.reduce((w, x) => w + resale(s, x.id), 0);
     // 資產多了一成半才重新逛商店
     if (wealth > shopped * 1.15 || s.health < 0.2) {
-      const goals = TARGETS.filter((t) => !t.shield && (s.best[t.id] ?? 0) < 1).slice(0, 2);
+      const goals = asksOf(s).filter((a) => a.key !== 'encore' && a.kind !== 'visitor').slice(0, 2).map(targetFor);
       const { build } = optimise(s.build, wealth, goals, rnd);
       if (describeBuild(build) !== describeBuild(s.build)) s = { ...s, build, money: wealth - costOf(build), health: 1, heat: 0 };
       shopped = wealth;
     }
     const g = fireGun(s.build, { health: s.health, heat: s.heat });
     if (!g) throw new Error('bot stuck ' + describeBuild(s.build));
-    const pick = TARGETS.map((t) => ({ t, v: payout(t, hitTarget(s.build, g, t), s.best[t.id] ?? 0).total })).sort((a, b) => b.v - a.v)[0].t;
-    const r = shoot({ ...s, target: pick.id }, 1, rnd)!;
+    const pick = asksOf(s).map((a) => ({ a, v: payout(targetFor(a), hitTarget(s.build, g, targetFor(a)), a.key === 'encore' ? 0 : s.best[a.key] ?? 0).total })).sort((x, y) => y.v - x.v)[0].a;
+    const r = shoot({ ...s, pick: pick.key }, 1, rnd)!;
     s = r.state;
     const x = r.shot;
-    log?.(`#${s.shots} ${pick.name} ${describeBuild(s.build)} v=${x.gun.velocity.toFixed(0)} wear=${(x.gun.wear * 100).toFixed(1)}% ${(x.hit.fraction * 100).toFixed(0)}% net$${x.net} => $${Math.round(s.money)}`);
-    if (x.hit.cleared) cleared[pick.id] ??= s.shots;
+    log?.(`#${s.shots} ${pick.key} ${pick.kind}x${pick.n} ${describeBuild(s.build)} v=${x.gun.velocity.toFixed(0)} wear=${(x.gun.wear * 100).toFixed(1)}% ${(x.hit.fraction * 100).toFixed(0)}% net$${x.net} => $${Math.round(s.money)}`);
+    if (x.hit.cleared) cleared[pick.key] ??= s.shots;
   }
   return { state: s, cleared };
 }

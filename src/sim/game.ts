@@ -1,15 +1,18 @@
 import { COIN, PART, SLOTS, baysTotal, baysUsed, countOf, countable, fitSlug, idOf, mixable, priceOf, qtyOf, unitsOf, withCount, withOnly, type Build, type Items, type Part, type Slot, type Slug } from './parts';
 import { bankOf, canFire, coolDown, fireGun, hitTarget, supplyOf, unitFault, type GunResult, type HitResult } from './physics';
-import { TARGETS, type Target } from './targets';
+import { ASKS, VISITOR, drawEncore, isKey, showVisitor, targetFor, upcoming, type Ask } from './requests';
+import { KINDS, type Target } from './targets';
 
 export interface GameState {
-  version: 3;
+  version: 4;
   money: number;
   build: Build;
   health: number;               // 軌道健康 0..1
   heat: number;                 // 軌道殘熱
-  best: Record<string, number>; // 每個目標的最佳進度 0..1
-  target: string;
+  best: Record<string, number>; // 每則留言的最佳進度 0..1
+  pick: string;                 // 正在做的留言
+  encore: Ask | null;           // 加場留言
+  views: number;                // 累計觀看次數
   shots: number;
 }
 
@@ -21,9 +24,12 @@ export const newBuild = (): Build => ({
   items: { power: { socket: 1 }, cap: {}, shaper: {}, rail: {}, armature: {}, projectile: { coin: 1 }, frame: {}, cooling: {} },
   slug: { ...COIN },
 });
-export const newGame = (): GameState => ({ version: 3, money: START_MONEY, build: newBuild(), health: 1, heat: 0, best: {}, target: 'can', shots: 0 });
+export const newGame = (): GameState => ({ version: 4, money: START_MONEY, build: newBuild(), health: 1, heat: 0, best: {}, pick: ASKS[0].key, encore: null, views: 0, shots: 0 });
 
-export const targetOf = (s: GameState): Target => TARGETS.find((t) => t.id === s.target) ?? TARGETS[0];
+/** 目前可以接的留言 */
+export const asksOf = (s: GameState): Ask[] => [...upcoming(s.best), ...(s.encore ? [s.encore] : []), ...(showVisitor(s.best) ? [VISITOR] : [])];
+export const askOf = (s: GameState): Ask => { const all = asksOf(s); return all.find((a) => a.key === s.pick) ?? all[0]; };
+export const targetOf = (s: GameState): Target => targetFor(askOf(s));
 
 export const repairCost = (s: GameState) => Math.ceil(priceOf(s.build, 'rail') * REPAIR_RATE * (1 - s.health));
 
@@ -111,17 +117,21 @@ export const setSlug = (s: GameState, slug: Slug): GameState => ({ ...s, build: 
 /** 進度越深，每 1% 越值錢，鼓勵升級而不是打薄邊 */
 export const worth = (t: Target, fraction: number) => fraction ** t.curve;
 
-/** 獎金：新紀錄按進度全數發放，重複深度只有少量；首次貫穿另有同額獎金 */
+/** 射得穿收全數；射不穿的片照樣有人看，新進度多一點，重複只有少量 */
 export function payout(target: Target, hit: HitResult, best: number) {
-  const fresh = Math.max(0, worth(target, hit.fraction) - worth(target, best)) * target.bounty;
-  const repeat = worth(target, Math.min(hit.fraction, best)) * target.bounty * 0.2;
-  const clear = hit.cleared && best < 1 ? target.bounty : 0;
-  return { fresh: Math.round(fresh), repeat: Math.round(repeat), clear, total: Math.max(1, Math.round(fresh) + Math.round(repeat) + clear) };
+  if (hit.cleared) return { clear: target.bounty, fresh: 0, repeat: 0, total: target.bounty };
+  const now = worth(target, hit.fraction), old = worth(target, Math.min(best, hit.fraction));
+  const fresh = Math.round((now - old) * target.bounty * 0.4), repeat = Math.round(old * target.bounty * 0.1);
+  return { clear: 0, fresh, repeat, total: Math.max(8, fresh + repeat) };
 }
+const VIEWS = 38; // 每 $1 廣告費大約要幾多觀看
 
 export interface Shot {
   gun: GunResult; hit: HitResult; target: Target; pay: ReturnType<typeof payout>; before: number; build: Build;
   fee: number; fault: number; net: number;
+  views: number;
+  /** 完成後新出現的留言 */
+  fresh: Ask | null;
   /** 爆了的電容名稱 */
   blown: string | null;
 }
@@ -139,19 +149,21 @@ export function shoot(s: GameState, charge: number, rnd: () => number): { state:
   const blown = rnd() < base.faultChance ? pickFault(b, charge, rnd()) : null;
   const jitter = 1 - (1 - supplyOf(b).stability) * rnd();
   const gun = fireGun(b, { charge, health: s.health, heat: s.heat, energyFactor: jitter * (blown ? Math.max(0.6, 1 - blown.stats.energy / bankOf(b).stored) : 1) })!;
-  const target = targetOf(s), before = s.best[target.id] ?? 0;
+  const ask = askOf(s), target = targetFor(ask), extra = ask.key === 'encore', before = extra ? 0 : s.best[ask.key] ?? 0;
   const hit = hitTarget(b, gun, target, rnd() ** 1.5);
   const pay = payout(target, hit, before);
   const purse = s.money + pay.total;
   // 開支不會令錢變負數
   const fee = Math.min(gun.fee, purse), fault = blown ? Math.min(Math.ceil(blown.part.price * FAULT_RATE), purse - fee) : 0;
-  return {
-    shot: { gun, hit, target, pay, before, build: structuredClone(b), fee, fault, blown: blown?.part.name ?? null, net: pay.total - fee - fault },
-    state: {
-      ...s, money: purse - fee - fault, health: Math.max(0, s.health - gun.wear), heat: Math.min(3, coolDown(b, s.heat + gun.heatRise)), shots: s.shots + 1,
-      best: { ...s.best, [target.id]: Math.max(before, hit.fraction) },
-    },
+  const views = Math.round(pay.total * VIEWS * (0.8 + 0.4 * rnd()));
+  const best = extra ? s.best : { ...s.best, [ask.key]: Math.max(before, hit.fraction) };
+  const next: GameState = {
+    ...s, money: purse - fee - fault, health: Math.max(0, s.health - gun.wear), heat: Math.min(3, coolDown(b, s.heat + gun.heatRise)), shots: s.shots + 1, best, views: s.views + views,
+    encore: hit.cleared && (extra || !s.encore) ? drawEncore(best, rnd) : s.encore,
   };
+  const known = asksOf(s).map((a) => a.key), fresh = hit.cleared ? asksOf(next).find((a) => !known.includes(a.key) || (extra && a.key === 'encore')) ?? null : null;
+  if (hit.cleared && !extra) next.pick = upcoming(best)[0].key;
+  return { shot: { gun, hit, target, pay, before, build: structuredClone(b), fee, fault, blown: blown?.part.name ?? null, net: pay.total - fee - fault, views, fresh }, state: next };
 }
 
 /** 砌不出能開的炮又不夠錢時，補到起步資金，避免卡死 */
@@ -167,6 +179,10 @@ const V1_PRICE: Record<string, number> = {
   diesel: 900, grid: 24000, salvage: 80, rack: 1200, bank: 32000, coil: 60, toroid: 700, pfn: 15000, strip: 60, bolted: 1100, composite: 30000,
   block: 40, ushape: 600, laminate: 12000, slug: 260, rod: 18000, trestle: 50, welded: 800, plinth: 20000, fan: 45, water: 650, cryo: 14000,
 };
+/** 第三版或以前的目標，對應現在哪一則留言 */
+const OLD_BEST: Record<string, string> = { can: 'canx3', wood: 'woodx3', steel: 'steelx1', ceramic: 'ceramicx1', spaced: 'rhax6', armour: 'armourx3' };
+const readAsk = (a: Partial<Ask> | null | undefined): Ask | null => (a && KINDS[a.kind ?? ''] && !KINDS[a.kind!].shield
+  ? { key: 'encore', kind: a.kind!, n: clamp(Math.round(num(a.n, 1)), 1, 40), bounty: clamp(num(a.bounty, 20), 0, 1e6), from: String(a.from).slice(0, 20), text: String(a.text).slice(0, 80) } : null);
 const num = (x: unknown, d: number) => (typeof x === 'number' && Number.isFinite(x) ? x : d);
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
 
@@ -176,17 +192,21 @@ export function load(raw: string | null): Loaded {
     const s = JSON.parse(raw ?? '');
     const fresh = newGame();
     const best: Record<string, number> = {};
-    for (const t of TARGETS) if (s.best?.[t.id]) best[t.id] = clamp(num(s.best[t.id], 0), 0, 1);
-    if (s.version === 1) {
-      // 舊零件全數折現，讓玩家用新系統重砌；厚裝甲已加厚，所以紀錄重計
-      const value = Object.values(s.build ?? {}).reduce((m: number, id) => m + (V1_PRICE[id as string] ?? 0), 0);
-      delete best.armour;
-      return { state: { ...fresh, money: Math.max(START_MONEY, Math.round(num(s.money, 0)) + value), best, shots: num(s.shots, 0) }, note: '零件系統已更新：舊零件全數原價折現，請重新砌炮' };
+    if (s.version === 4) for (const [k, v] of Object.entries(s.best ?? {})) { if (isKey(k)) best[k] = clamp(num(v, 0), 0, 1); }
+    else {
+      // 舊目標換成留言：打穿過的，連同之前較易的都當完成
+      const last = Math.max(-1, ...Object.entries(OLD_BEST).filter(([id]) => s.best?.[id] >= 1 && !(s.version === 1 && id === 'armour')).map(([, k]) => ASKS.findIndex((a) => a.key === k)));
+      for (const a of ASKS.slice(0, last + 1)) best[a.key] = 1;
     }
-    if (s.version !== 2 && s.version !== 3) return { state: fresh, note: null };
+    if (s.version === 1) {
+      // 舊零件全數折現，讓玩家用新系統重砌
+      const value = Object.values(s.build ?? {}).reduce((m: number, id) => m + (V1_PRICE[id as string] ?? 0), 0);
+      return { state: { ...fresh, money: Math.max(START_MONEY, Math.round(num(s.money, 0)) + value), best, pick: upcoming(best)[0].key, shots: num(s.shots, 0) }, note: '零件系統已更新：舊零件全數原價折現，請重新砌炮' };
+    }
+    if (![2, 3, 4].includes(s.version)) return { state: fresh, note: null };
     const build = newBuild();
     // 第二版每個部件只有一款：parts + qty，直接轉成 items
-    const items: Items = s.version === 3 ? s.build?.items : Object.fromEntries(SLOTS.map(({ id }) => [id, s.build?.parts?.[id] ? { [s.build.parts[id]]: s.build.qty?.[id] } : {}]));
+    const items: Items = s.version >= 3 ? s.build?.items : Object.fromEntries(SLOTS.map(({ id }) => [id, s.build?.parts?.[id] ? { [s.build.parts[id]]: s.build.qty?.[id] } : {}]));
     for (const { id: slot } of SLOTS) {
       const kept = Object.entries(items?.[slot] ?? {}).filter(([id]) => PART[id]?.slot === slot).slice(0, mixable(slot) ? 9 : 1)
         .map(([id, n]) => [id, countable(slot) ? clamp(Math.round(num(n, 1)), 1, 40) : 1]);
@@ -196,8 +216,8 @@ export function load(raw: string | null): Loaded {
     return {
       state: {
         ...fresh, build, best, money: Math.max(0, num(s.money, START_MONEY)), health: clamp(num(s.health, 1), 0, 1), heat: clamp(num(s.heat, 0), 0, 3),
-        target: TARGETS.some((t) => t.id === s.target) ? s.target : 'can', shots: num(s.shots, 0),
-      }, note: null,
+        pick: isKey(s.pick) ? s.pick : upcoming(best)[0].key, encore: readAsk(s.encore), views: Math.max(0, num(s.views, 0)), shots: num(s.shots, 0),
+      }, note: s.version === 4 ? null : '目標改為觀眾留言，你的炮和錢都保留',
     };
   } catch {
     return { state: newGame(), note: null };

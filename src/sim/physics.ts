@@ -1,5 +1,5 @@
 import { TIER_VOLTS, baysTotal, baysUsed, qtyOf, statsOf, unitsOf, weightOf, type Build, type Slug } from './parts';
-import { MATERIALS, totalMm, type Target } from './targets';
+import { MATERIALS, totalMm, type Target, isSoft } from './targets';
 
 export interface GunResult {
   energy: number; velocity: number; peakCurrent: number; peakForce: number;
@@ -205,7 +205,7 @@ export function hitTarget(b: Build, gun: GunResult, target: Target, offset = 0.4
   const tip = Math.min(0.5, (0.6 * b.slug.diameter) / gun.effectiveLength);
   target.layers.forEach((layer, i) => {
     if (budget <= 0) return;
-    if (i) budget -= layer.material === 'wood' || layer.material === 'aluminium' ? 0 : tip;
+    if (i) budget -= isSoft(layer.material) ? 0 : tip;
     if (budget <= 0) return;
     const reach = penetration({ length: gun.effectiveLength, density: mat.density, hardness: mat.hardness }, v, MATERIALS[layer.material]) / slant;
     const need = layer.mm / reach;

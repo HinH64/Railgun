@@ -1,7 +1,7 @@
 // 目標模型。所有目標都切開一半（只有 z<0 一側），彈丸沿 z=0 切面前進，讓玩家看到穿甲過程。
 // 裝甲板的坑道、熔化、裂紋和背面鼓起都在 shader 內按深度即時計算；貫穿後換成預先切好的碎塊。
 import * as T from 'three';
-import { MATERIALS, type Target } from '../sim/targets';
+import { KINDS, MATERIALS, isSoft, type Kind, type Target } from '../sim/targets';
 import { GLOW_GLSL, noiseTex, rand, spread } from './fx';
 import { AXIS } from './gun';
 import { M, box, cyl, group, torus } from './kit';
@@ -21,12 +21,18 @@ export interface TargetModel {
   update(dt: number, time: number): void;
 }
 
-const VISUAL: Record<string, { widths: number[]; gap: number; h: number }> = {
-  wood: { widths: [0.3, 0.3, 0.3], gap: 0.45, h: 2.3 },
-  steel: { widths: [0.42, 0.62], gap: 0.3, h: 2.4 },
-  ceramic: { widths: [0.8, 0.7], gap: 0.05, h: 2.4 },
-  spaced: { widths: Array(6).fill(0.24), gap: 0.4, h: 2.5 },
-  armour: { widths: [0.95, 1.4, 1.75], gap: 0.1, h: 2.8 },
+/** 每件目標在畫面上的厚度、件與件的間隔、高度；paint 是外殼顏色 */
+const VISUAL: Record<string, { widths: number[]; gap: number; h: number; paint?: string }> = {
+  paper: { widths: [0.07], gap: 1, h: 1.9 },
+  can: { widths: [], gap: 0.6, h: 0 },
+  melon: { widths: [], gap: 0.45, h: 0 },
+  wood: { widths: [0.3], gap: 0.45, h: 2.3 },
+  fridge: { widths: [0.1, 0.95, 0.1], gap: 0.75, h: 2.9, paint: '#8fcabb' },
+  steel: { widths: [0.5], gap: 0.4, h: 2.4 },
+  safe: { widths: [0.22, 0.8, 0.22], gap: 0.6, h: 1.95, paint: '#3d564d' },
+  ceramic: { widths: [0.8, 0.7], gap: 0.4, h: 2.4 },
+  rha: { widths: [0.24], gap: 0.4, h: 2.5 },
+  armour: { widths: [1.35], gap: 0.12, h: 2.8 },
 };
 const DEPTH = 1.5;
 
@@ -80,11 +86,11 @@ const pipeMaterial = (u: LU, melt: number) => new T.ShaderMaterial({
 });
 
 /** 沃羅諾伊切割：在 y–z 平面切成多邊形碎塊，近彈孔的較細 */
-function shards(w: number, h: number, y0: number, big: boolean) {
+function shards(w: number, h: number, y0: number, big: boolean, few: boolean) {
   type P = [number, number];
   const seeds: P[] = [];
   for (let i = 0; i < 6; i++) { const a = Math.PI + (i + 0.5) * (Math.PI / 6); seeds.push([Math.sin(a) * rand(0.2, 0.42), Math.cos(a) * rand(0.2, 0.42)]); }
-  const rows = big ? 4 : 5, cols = big ? 2 : 3;
+  const rows = big || few ? 4 : 5, cols = big || few ? 2 : 3;
   for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) seeds.push([-DEPTH * ((j + rand(0.2, 0.8)) / cols), y0 + h * ((i + rand(0.2, 0.8)) / rows)]);
   return seeds.map((a, i) => {
     let poly: P[] = [[-DEPTH, y0], [0, y0], [0, y0 + h], [-DEPTH, y0 + h]];
@@ -132,9 +138,74 @@ function fly(list: Flying[], dt: number, floor: (f: Flying) => number) {
   }
 }
 
+/** 一列目標：每件獨立，被打穿就即時碎開，彈芯繼續打下一件 */
 export function buildTarget(t: Target): TargetModel {
   if (t.id === 'visitor') return visitor();
-  return t.id === 'can' ? can() : plates(t);
+  const kind = KINDS[t.id], per = kind.layers.length, mm = kind.layers.reduce((a, l) => a + l.mm, 0), g = new T.Group(), spans: [number, number][] = [];
+  let x = 0;
+  const units = Array.from({ length: t.n }, () => {
+    const m = kind.id === 'can' ? can() : kind.id === 'melon' ? melon() : plates(kind, t.n > 3);
+    m.group.position.x = x;
+    g.add(m.group);
+    spans.push(...m.spans.map(([a, b]): [number, number] => [a + x, b + x]));
+    x += m.spans[per - 1][1] + VISUAL[kind.id].gap;
+    return { m, broken: false };
+  });
+  const smash = (u: (typeof units)[number], p: number) => { if (!u.broken) { u.broken = true; u.m.shatter(p); } };
+  return {
+    group: g, spans, shield: null,
+    carve(depth, radius, heat) { units.forEach((u, i) => { const d = Math.min(mm, depth - i * mm); if (d > 0) u.m.carve(d, radius, heat); }); },
+    pierce(i, p) {
+      if (i < 0) { units[0].m.pierce(-1, p); return; }
+      const u = units[Math.floor(i / per)];
+      u.m.pierce(i % per, p);
+      if (i % per === per - 1) smash(u, p);
+    },
+    shatter(p) { smash(units[units.length - 1], p); },
+    update(dt, time) { for (const u of units) u.m.update(dt, time); },
+  };
+}
+
+/** 西瓜：打穿後爆成瓜皮瓜肉 */
+function melon(): TargetModel {
+  const R = 0.78, g = new T.Group(), flying: Flying[] = [], cy = AXIS;
+  const rind = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, flatShading: true }), flesh = new T.MeshStandardMaterial({ color: '#d8402f', roughness: 0.6, side: T.DoubleSide, flatShading: true }), pith = new T.MeshStandardMaterial({ color: '#e9efcf', roughness: 0.7, side: T.DoubleSide });
+  const skin = (geo: T.BufferGeometry) => {
+    const p = geo.attributes.position, c = new Float32Array(p.count * 3), a = new T.Color('#2f6b34'), b = new T.Color('#8fbf4e'), m = new T.Color();
+    for (let i = 0; i < p.count; i++) { const an = Math.atan2(p.getZ(i), p.getX(i)); m.lerpColors(a, b, T.MathUtils.smoothstep(Math.sin(an * 9 + Math.sin(p.getY(i) * 9) * 0.5), 0.1, 0.5)); m.toArray(c, i * 3); }
+    geo.setAttribute('color', new T.BufferAttribute(c, 3));
+    return geo;
+  };
+  const whole = group(new T.Mesh(skin(new T.SphereGeometry(R, 54, 20)), rind), cyl(0.03, 0.16, M.woodDark, [0, R + 0.04, 0]));
+  whole.children[0].castShadow = true;
+  whole.position.set(R, cy, 0);
+  whole.rotation.z = 0.12;
+  g.add(whole, box([1.1, 0.3, 1.1], M.wood, [R, 0.15, 0]), box([1.16, 0.05, 1.16], M.woodDark, [R, 0.32, 0]));
+  let squash = 0, want = 0;
+  return {
+    group: g, spans: [[0.02, 2 * R - 0.02]], shield: null,
+    carve(mm) { want = Math.min(0.2, mm / 900); },
+    pierce(_, p) { want = Math.max(want, 0.06 + 0.08 * p); },
+    shatter(p) {
+      whole.visible = false;
+      const N = 6, M2 = 3;
+      for (let i = 0; i < N; i++) for (let j = 0; j < M2; j++) {
+        const a: [number, number, number, number] = [(i / N) * Math.PI * 2, (Math.PI * 2) / N, (j / M2) * Math.PI, Math.PI / M2];
+        const o = new T.Group(), mid = new T.Vector3().setFromSphericalCoords(R * 0.8, a[2] + a[3] / 2, -a[0] - a[1] / 2 - Math.PI / 2);
+        o.add(new T.Mesh(skin(new T.SphereGeometry(R, 7, 5, ...a)), rind), new T.Mesh(new T.SphereGeometry(R * 0.95, 6, 4, ...a), pith), new T.Mesh(new T.DodecahedronGeometry(R * rand(0.24, 0.42)).rotateX(rand(0, 3)).scale(rand(0.8, 1.4), rand(0.5, 0.8), rand(0.8, 1.2)).rotateZ(rand(0, 3)).translate(mid.x * 0.78, mid.y * 0.78, mid.z * 0.78), flesh));
+        for (const c of o.children) { (c as T.Mesh).geometry.translate(-mid.x, -mid.y, -mid.z); c.castShadow = true; }
+        o.position.set(R + mid.x, cy + mid.y, mid.z);
+        g.add(o);
+        const k = 2.2 + 5 * p;
+        flying.push({ o, delay: 0, rest: 0.18, v: new T.Vector3((mid.x + 0.45) * k * rand(0.8, 1.6), (mid.y + 0.35) * k * rand(0.8, 1.5), mid.z * k * rand(0.8, 1.5)), w: new T.Vector3(spread(8), spread(8), spread(8)) });
+      }
+    },
+    update(dt) {
+      squash += (want - squash) * (1 - Math.exp(-dt * 22));
+      whole.scale.set(1 - squash, 1 + squash * 0.7, 1 + squash * 0.7);
+      fly(flying, dt, (f) => f.rest - 0.1);
+    },
+  };
 }
 
 function can(): TargetModel {
@@ -173,29 +244,33 @@ function can(): TargetModel {
   };
 }
 
-function plates(t: Target): TargetModel {
+function plates(t: Kind, few: boolean): TargetModel {
   const g = new T.Group(), spans: [number, number][] = [], flying: Flying[] = [], v = VISUAL[t.id];
   let x = 0;
   const layers = t.layers.map((l, i) => {
-    const w = v.widths[i], u = layerUniforms(), y0 = 0.12 - AXIS, color = MATERIALS[l.material].color;
-    const wood = l.material === 'wood', scale = l.material === 'ceramic' ? 4.2 : wood ? 1.6 : 2.6;
+    const w = v.widths[i], u = layerUniforms(), y0 = 0.12 - AXIS, color = l.material === 'steel' && v.paint ? v.paint : MATERIALS[l.material].color;
+    const wood = isSoft(l.material), scale = l.material === 'ceramic' ? 4.2 : l.material === 'wood' ? 1.6 : l.material === 'concrete' ? 3.4 : 2.6;
     u.uW.value = w;
     const body = new T.Group(), slab = new T.Mesh(new T.BoxGeometry(w, v.h, DEPTH, 4, 30, 16).translate(w / 2, y0 + v.h / 2, -DEPTH / 2), plateMaterial(color, wood ? 0 : 0.35, u, scale));
     slab.castShadow = slab.receiveShadow = true;
     const pipe = new T.Mesh(new T.CylinderGeometry(1, 1, 1, 18, 14, true, Math.PI / 2, Math.PI).rotateZ(-Math.PI / 2).translate(0.5, 0, 0), pipeMaterial(u, wood ? 0.25 : 1));
     pipe.visible = false;
     body.add(slab, pipe);
-    if (wood) for (let k = 0; k < 5; k++) body.add(box([w, 0.03, 0.01], M.woodDark, [w / 2, 0.45 + k * 0.45 - AXIS, 0.004]));
+    if (l.material === 'wood') for (let k = 0; k < 5; k++) body.add(box([w, 0.03, 0.01], M.woodDark, [w / 2, 0.45 + k * 0.45 - AXIS, 0.004]));
     if (l.material === 'ceramic') for (let k = 1; k < 5; k++) body.add(box([w, 0.035, 0.012], M.dark, [w / 2, y0 + (k * v.h) / 5, 0.005]));
     body.position.set(x, AXIS, 0);
     g.add(body);
     spans.push([x, x + w]);
     const at = x;
-    x += w + v.gap;
+    x += w + (i === t.layers.length - 1 ? v.gap : t.id === 'ceramic' ? 0.05 : 0.02);
     return { l, u, w, body, pipe, x0: at, y0, color, wood, scale, bulge: 0, crack: 0, lip: 0 };
   });
-  g.add(box([x + 0.5, 0.12, 2], M.dark, [x / 2 - v.gap / 2, 0.06, -0.6]));
-  for (const sx of [0.1, x - v.gap - 0.1]) g.add(box([0.12, v.h * 0.8, 0.12], M.red, [sx, v.h * 0.4, -1.62]));
+  const front = layers[0].body;
+  if (t.id === 'fridge') front.add(box([0.06, 0.75, 0.07], M.steel, [-0.05, 0.5, -0.22]), box([0.06, 0.4, 0.07], M.steel, [-0.05, -0.55, -0.22]), box([0.012, 0.03, DEPTH], M.black, [-0.004, -0.2, -DEPTH / 2]));
+  if (t.id === 'safe') front.add(cyl(0.2, 0.1, M.steel, [-0.06, 0.12, -0.62], 'x', 0.2, 20), torus(0.2, 0.03, M.copper, [-0.1, 0.12, -0.62], 'x'), box([0.06, 0.34, 0.07], M.steel, [-0.07, -0.1, -1.1]), box([0.05, 0.05, DEPTH - 0.16], M.black, [-0.01, 0.7, -DEPTH / 2]));
+  if (t.id === 'paper') front.add(box([0.075, 1.9, 0.16], M.cream, [0.035, 0.12 - AXIS + 0.95, -0.75]));
+  const wide = x - v.gap;
+  g.add(box([wide + 0.5, 0.12, 2], t.id === 'paper' || t.id === 'wood' ? M.woodDark : M.dark, [wide / 2, 0.06, -0.6]));
 
   return {
     group: g, spans, shield: null,
@@ -220,7 +295,7 @@ function plates(t: Target): TargetModel {
         k.body.visible = false;
         const mat = plateMaterial(k.color, k.wood ? 0 : 0.35, k.u, k.scale, true);
         k.crack = 2.4;
-        for (const s of shards(k.w, v.h, k.y0, k.w > 0.6)) {
+        for (const s of shards(k.w, v.h, k.y0, k.w > 0.6, few || t.layers.length > 1)) {
           const m = new T.Mesh(s.g, mat), r = Math.hypot(s.cy, s.cz), near = Math.exp(-r * 1.5), kick = (1.6 + 5.5 * p) * (0.35 + near);
           m.position.set(k.x0 + k.w / 2, AXIS + s.cy, s.cz);
           m.castShadow = true;

@@ -4,6 +4,9 @@ let out: GainNode | null = null;
 let room: GainNode | null = null;
 let hum: { osc: OscillatorNode; sub: OscillatorNode; gain: GainNode } | null = null;
 let muted = false;
+/** 警號和心跳走這條線，一開炮就剪斷 */
+let cue: GainNode | null = null;
+let cueing = false;
 
 function ready() {
   if (muted) return null;
@@ -61,6 +64,7 @@ interface Opt { delay?: number; wet?: number; attack?: number; type?: BiquadFilt
 let white: AudioBuffer | null = null;
 /** 把聲音接到總線，wet 是送去回音的份量 */
 function send(g: AudioNode, wet: number) {
+  if (cueing) { g.connect(cue!); return; }
   g.connect(out!);
   if (wet) { const w = ctx!.createGain(); w.gain.value = wet; g.connect(w).connect(room!); }
 }
@@ -93,6 +97,7 @@ function rubble(n: number, vol: number, pitch: number, over: number, delay = 0) 
 
 /** 彈芯在膛內加速：尖嘯急升 */
 export function rail(power: number) {
+  hush();
   noise(0.5, 0.35 + 0.3 * power, 300, 7000, { attack: 0.45, type: 'bandpass', q: 2.5, wet: 0.2 });
   tone(90, 1500 + 1500 * power, 0.5, 0.12, 'sawtooth');
 }
@@ -109,12 +114,43 @@ export function whoosh(power: number) {
   noise(0.85, 0.3 + 0.3 * power, 500, 5200, { attack: 0.7, type: 'bandpass', q: 1.2 });
   tone(260, 520 + 500 * power, 0.85, 0.06, 'sawtooth');
 }
+// ---------- 開炮儀式 ----------
+/** 彈芯滑入，炮閂鎖上 */
+export function load(rank: number) {
+  noise(0.45, 0.3, 900, 2600, { type: 'bandpass', q: 1.5, attack: 0.25 });
+  tone(70 - 8 * rank, 34, 0.35, 1, 'sine', 0.52, 0.2); noise(0.07, 0.9, 3500, 500, { delay: 0.52, wet: 0.35 });
+  for (const [f, v] of [[310, 0.25], [742, 0.16], [1290, 0.08]]) tone(f, f * 0.96, 0.4 + 0.15 * rank, v, 'triangle', 0.52, 0.4);
+  noise(0.04, 0.6, 5000, 1500, { delay: 0.65 }); tone(190, 120, 0.1, 0.5, 'triangle', 0.65);
+}
+/** 合閘：一下重擊，之後變壓器嗡嗡聲 */
+export function breaker(rank: number) {
+  noise(0.06, 0.9, 5000, 700, { wet: 0.4 }); tone(95 - 15 * rank, 30, 0.3 + 0.15 * rank, 1, 'sine', 0, 0.35);
+  noise(0.3, 0.35, 9000, 3000, { type: 'highpass', delay: 0.03 });
+  for (let i = 0; i < 2 * rank; i++) { const d = 0.16 + i * 0.13; noise(0.04, 0.4, 3000, 700, { delay: d, wet: 0.3 }); tone(240, 130, 0.07, 0.3, 'triangle', d); }
+  charge(0);
+}
+/** 解鎖：警號兩聲，然後突然靜下來 */
+export function arm(rank: number) {
+  noise(0.05, 0.6, 4000, 900); tone(420, 260, 0.06, 0.4, 'triangle');
+  if (hum && ctx) hum.gain.gain.setTargetAtTime(0.008, ctx.currentTime + (rank > 1 ? 0.95 : 0.1), 0.04);
+  if (!ready()) return;
+  hush();
+  cue = ctx!.createGain(); cue.connect(out!); cueing = true;
+  if (rank > 1) for (let i = 0; i < 2; i++) { tone(520, 830, 0.36, 0.3, 'sawtooth', 0.1 + i * 0.44, 0.5); tone(260, 415, 0.36, 0.25, 'square', 0.1 + i * 0.44, 0.4); }
+  // 靜下來之後的心跳
+  for (let i = 0; i < 4; i++) { tone(52, 36, 0.16, 0.6, 'sine', 1.25 + i * 0.95); tone(48, 34, 0.16, 0.4, 'sine', 1.47 + i * 0.95); }
+  cueing = false;
+}
+export function hush() { if (cue && ctx) cue.gain.setTargetAtTime(0, ctx.currentTime, 0.02); cue = null; }
 export function impact(material: string, power: number) {
   if (material === 'shield') {
     noise(0.6, 0.8, 9000, 200, { wet: 0.6 }); tone(110, 30, 1.4, 1, 'sine', 0, 0.4);
     for (const [f, v] of [[660, 0.3], [1320, 0.35], [1987, 0.25], [2794, 0.18], [3730, 0.1]]) tone(f, f * 0.985, 2.6, v, 'sine', 0, 0.7);
     return;
   }
+  if (material === 'paper') { noise(0.12, 0.8, 3800, 500); return; }
+  if (material === 'foam') { noise(0.2, 0.4, 1400, 200); return; }
+  if (material === 'flesh') { noise(0.3, 0.9, 900, 120, { q: 3 }); tone(120, 45, 0.22, 0.8); noise(0.35, 0.35, 2600, 500, { delay: 0.05, type: 'bandpass', q: 2 }); return; }
   if (material === 'wood') { noise(0.16, 0.9, 2600, 200, { wet: 0.2 }); tone(190, 70, 0.18, 0.8, 'triangle'); rubble(8, 0.12, 700, 0.6, 0.05); return; }
   if (material === 'aluminium') { tone(1700, 900, 0.18, 0.4, 'triangle'); noise(0.12, 0.6, 7000, 1500); noise(0.6, 0.18, 5000, 2500, { type: 'highpass', delay: 0.05 }); return; }
   noise(0.04, 0.9, 9000, 3000, { type: 'highpass', wet: 0.4 });
@@ -127,6 +163,8 @@ export function impact(material: string, power: number) {
 /** 貫穿：整塊目標爆開 */
 export function burst(material: string, power: number) {
   if (material === 'aluminium') { noise(0.5, 0.5, 6000, 900); tone(900, 300, 0.25, 0.3, 'triangle', 0, 0.3); return; }
+  if (material === 'paper') { noise(0.3, 0.7, 5000, 400, { wet: 0.2 }); return; }
+  if (material === 'flesh') { noise(0.7, 1, 1600, 90, { wet: 0.4, q: 2 }); tone(90, 30, 0.4, 0.9); for (let i = 0; i < 9; i++) noise(0.1, 0.3, 900, 200, { delay: 0.25 + Math.random() * 0.9 }); return; }
   const wood = material === 'wood';
   noise(0.05, 1, 10000, 3000, { type: 'highpass', wet: 0.5 });
   noise(0.6 + 1.3 * power, wood ? 0.7 : 1.1, wood ? 2500 : 5000, 55, { wet: 0.6 });

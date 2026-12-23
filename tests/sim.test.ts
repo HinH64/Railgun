@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { PART, PARTS, SLOTS, baysTotal, baysUsed, countOf, idOf, priceOf, qtyOf, statsOf, unitsOf, withCount, withOnly, type Build, type Slot } from '../src/sim/parts';
 import { STATS } from '../src/sim/statinfo';
-import { TARGETS } from '../src/sim/targets';
+import { KINDS, label, piecesThrough, stack, totalMm } from '../src/sim/targets';
+import { ASKS, VISITOR, askAt, drawEncore, targetFor, upcoming } from '../src/sim/requests';
 import { bankOf, chargeRate, coolDown, fireGun, hitTarget, impactSpeed, penetration, supplyOf } from '../src/sim/physics';
-import { addBlock, addOne, bailout, buy, load, newBuild, newGame, payout, planBuy, removeOne, repair, sell, setSlug, shoot, type GameState } from '../src/sim/game';
+import { addBlock, addOne, bailout, buy, load, newBuild, newGame, payout, planBuy, removeOne, repair, sell, setSlug, shoot, targetOf, type GameState } from '../src/sim/game';
 import { rng } from './bot';
 
 const make = (parts: Partial<Record<Slot, string | null>>, qty: Partial<Record<Slot, number>> = {}, slug = { length: 0.08, diameter: 0.01 }): Build => {
@@ -14,7 +15,8 @@ const make = (parts: Partial<Record<Slot, string | null>>, qty: Partial<Record<S
 const put = (b: Build, id: string, n = 1) => withOnly(b, PART[id].slot, id, n);
 const T2 = make({ power: 'diesel', cap: 'rack', shaper: 'toroid', rail: 'bolted', armature: 'ushape', projectile: 'slug', frame: 'welded', cooling: 'water' }, { cap: 3, rail: 3 });
 const rich = (b: Build = newBuild()): GameState => ({ ...newGame(), money: 1e6, build: b });
-const target = (id: string) => TARGETS.find((t) => t.id === id)!;
+const upTo = (key: string) => Object.fromEntries(ASKS.slice(0, ASKS.findIndex((a) => a.key === key)).map((a) => [a.key, 1]));
+const target = (id: string) => (id === 'spaced' ? stack('rha', 6, 30000) : stack(id, 1, 5000));
 
 describe('零件資料', () => {
   it('清單有 41 個專屬數值（重量除外）', () => {
@@ -139,7 +141,7 @@ describe('混用', () => {
     expect(fireGun(withCount(put(long, 'water', 1), 'heatsink', 1))!.heatRise).toBeLessThan(fireGun(put(long, 'water', 1))!.heatRise);
   });
   it('爆了便宜電容只賠便宜那組', () => {
-    const s = { ...rich(withCount(put(strong, 'film', 1), 'desktop', 3)), target: 'steel' };
+    const s = { ...rich(withCount(put(strong, 'film', 1), 'desktop', 3)), pick: 'steelx1', best: upTo('steelx1') };
     const seq = [0, 0.99, 0.5, 0.5]; let i = 0;
     const r = shoot(s, 1, () => seq[i++])!;
     expect(r.shot.blown).toBe(PART.desktop.name);
@@ -195,14 +197,57 @@ describe('買賣', () => {
   });
 });
 
+describe('留言', () => {
+  it('第一條片由紙皮開始，起步炮一炮就穿', () => {
+    expect(targetOf(newGame()).id).toBe('paper');
+    let s: GameState = newGame();
+    for (const id of ['desktop', 'strip']) s = buy(s, PART[id])!;
+    const { shot, state } = shoot(s, 1, () => 0.5)!;
+    expect(shot.hit.cleared).toBe(true);
+    expect(shot.pay.total).toBe(ASKS[0].bounty);
+    expect(state.encore).not.toBeNull();
+    expect(state.views).toBeGreaterThan(0);
+    expect(shot.fresh).not.toBeNull();
+    expect(state.pick).toBe(shot.fresh!.key);
+  });
+  it('數量越多越難，逐件計算', () => {
+    const g = fireGun(T2)!, one = stack('rha', 1), six = stack('rha', 6);
+    expect(totalMm(six)).toBe(6 * totalMm(one));
+    expect(hitTarget(T2, g, six).fraction).toBeLessThanOrEqual(hitTarget(T2, g, one).fraction);
+    expect(piecesThrough(stack('can', 3), 0.45)).toBe(2);
+    expect(piecesThrough(stack('can', 10), 2)).toBe(10);
+    expect(label(stack('can', 3))).toBe('3 個汽水罐');
+  });
+  it('永遠有三則未完成的留言，編號不重複', () => {
+    const best = Object.fromEntries(ASKS.map((a) => [a.key, 1]));
+    expect(upcoming({}).map((a) => a.key)).toEqual(['paperx1']);
+    expect(upcoming(upTo('canx3')).map((a) => a.key)).toEqual(ASKS.slice(2, 5).map((a) => a.key));
+    expect(upcoming(best)).toHaveLength(3);
+    expect(askAt(ASKS.length + 2).bounty).toBeGreaterThan(askAt(ASKS.length).bounty);
+    expect(new Set(ASKS.map((a) => a.key)).size).toBe(ASKS.length);
+    for (const a of ASKS) expect(KINDS[a.kind]).toBeDefined();
+  });
+  it('加場只會抽已完成的種類，錢比首次少', () => {
+    expect(drawEncore({}, () => 0.5)).toBeNull();
+    for (let i = 0; i < 10; i++) {
+      const e = drawEncore(upTo('canx10'), () => i / 10)!, src = ASKS.filter((a) => a.kind === e.kind);
+      expect(src.length).toBeGreaterThan(0);
+      expect(e.bounty).toBeLessThan(Math.max(...src.map((a) => a.bounty)));
+      expect(targetFor(e).n).toBe(e.n);
+    }
+  });
+});
+
 describe('發射與存檔', () => {
-  it('首次貫穿有額外獎金，重複打較少', () => {
+  it('射穿收全數，射不穿只有部分，重複更少', () => {
     const t = target('can'), hit = { depth: 0.2, total: 0.2, fraction: 1, cleared: true, impactVelocity: 1, exitVelocity: 1, shieldRatio: null };
-    expect(payout(t, hit, 0).total).toBe(t.bounty * 2);
-    expect(payout(t, hit, 1).total).toBeLessThan(t.bounty * 0.5);
+    expect(payout(t, hit, 0).total).toBe(t.bounty);
+    const half = { ...hit, fraction: 0.5, cleared: false }, first = payout(t, half, 0).total;
+    expect(first).toBeLessThan(t.bounty * 0.5);
+    expect(payout(t, half, 0.5).total).toBeLessThan(first);
   });
   it('錢不會變負數，熱會累積', () => {
-    const s = { ...rich(put(T2, 'three')), money: 0, target: 'visitor' };
+    const s = { ...rich(put(T2, 'three')), money: 0, pick: VISITOR.key, best: upTo('ceramicx1') };
     const r = shoot(s, 1.1, () => 0)!;
     expect(r.state.money).toBeGreaterThanOrEqual(0);
     expect(r.shot.fault).toBeGreaterThanOrEqual(0);
@@ -223,15 +268,16 @@ describe('發射與存檔', () => {
       parts: { power: 'diesel', cap: 'rack', shaper: null, rail: 'bolted', armature: null, projectile: 'slug', frame: 'welded', cooling: null },
       qty: { power: 2, cap: 4, shaper: 1, rail: 3, armature: 1, projectile: 1, frame: 1, cooling: 1 }, slug: { length: 0.1, diameter: 0.01 } } };
     const { state, note } = load(JSON.stringify(old));
-    expect(note).toBeNull();
-    expect(state.version).toBe(3);
+    expect(note).toBeTruthy();
+    expect(state.version).toBe(4);
     expect(state.build).toEqual({ ...newBuild(), items: { ...newBuild().items, power: { diesel: 2 }, cap: { rack: 4 }, rail: { bolted: 3 }, projectile: { slug: 1 }, frame: { welded: 1 } }, slug: { length: 0.1, diameter: 0.01 } });
   });
   it('第一版存檔會原價折現，不會白費', () => {
     const old = { version: 1, money: 500, build: { power: 'diesel', cap: 'rack', rail: 'bolted', projectile: 'slug' }, health: 0.3, best: { can: 1, armour: 0.5 }, target: 'can', shots: 9 };
     const r = load(JSON.stringify(old));
     expect(r.state.money).toBe(500 + 900 + 1200 + 1100 + 260);
-    expect(r.state.best).toEqual({ can: 1 });
+    expect(r.state.best).toEqual({ paperx1: 1, canx1: 1, canx3: 1 });
+    expect(r.state.pick).toBe('woodx1');
     expect(r.note).toBeTruthy();
   });
 });

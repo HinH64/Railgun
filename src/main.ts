@@ -1,10 +1,11 @@
 import * as audio from './audio';
 import { Stage } from './render/stage';
-import { addBlock, addOne, bailout, buy, load, newGame, planBuy, removeOne, repair, repairCost, resale, sell, setSlug, shoot, targetOf, unitResale, type GameState, type Shot } from './sim/game';
+import { addBlock, addOne, askOf, asksOf, bailout, buy, load, newGame, planBuy, removeOne, repair, repairCost, resale, sell, setSlug, shoot, targetOf, unitResale, type GameState, type Shot } from './sim/game';
 import { PART, PARTS, SLOT, SLOTS, baysTotal, baysUsed, countOf, countable, idOf, mixable, priceOf, qtyOf, statsOf, tierOf, unitsOf, weightOf, type Part, type Slot } from './sim/parts';
 import { bankOf, bottleneck, chargeRate, fireGun, hitTarget, impactSpeed, supplyOf, unitFault, type GunResult } from './sim/physics';
 import { HEADLINE, STATS, kg, si, sig, type StatInfo } from './sim/statinfo';
-import { MATERIALS, TARGETS, totalMm } from './sim/targets';
+import { targetFor, type Ask } from './sim/requests';
+import { MATERIALS, label, piecesThrough, totalMm } from './sim/targets';
 
 const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
 const KEY = 'railgun.save.v1';
@@ -20,6 +21,8 @@ let muted = read('railgun.mute') === '1';
 
 // ---------- 數字格式 ----------
 const money = (n: number) => '$' + Math.round(n).toLocaleString('en-US');
+/** 觀看次數：過萬用「萬」 */
+const count = (n: number) => (n < 1e4 ? `${Math.round(n).toLocaleString('en-US')} 次` : n < 1e8 ? `${sig(n / 1e4)} 萬次` : `${sig(n / 1e8)} 億次`);
 const mm = (n: number) => (n < 1 ? n.toFixed(2) : n < 100 ? n.toFixed(1) : Math.round(n).toString());
 
 // ---------- 小型 DOM 工具：只用 textContent ----------
@@ -56,11 +59,12 @@ stage.onPick = (s) => { if (!busy) { slot = s; render(); } };
 
 function commit(next: GameState | null, sound?: () => void) {
   if (!next) return;
-  const help = bailout(next);
+  const help = bailout(next), rebuilt = next.build !== state.build;
   if (help) toast('學校資助你重新砌一支', 2400);
   state = help ?? next;
   write(KEY, JSON.stringify(state));
   sound?.();
+  if (rebuilt || help) resetRitual();
   stage.setBuild(state.build);
   render();
 }
@@ -74,21 +78,28 @@ function render() {
   renderTargets();
   renderGauges(gun);
   renderShop(gun);
-  $<HTMLButtonElement>('fire').disabled = !gun || busy;
+  $('views').textContent = state.views ? `${count(state.views)}觀看` : '';
+  $('ritual').classList.toggle('off', !gun || busy);
+  paintRitual();
   stage.select(slot);
   stage.setTarget(targetOf(state));
 }
 
+const AVATAR = ['#e2452b', '#2f7f79', '#c9772e', '#5f7f3a', '#8a4b3a', '#33596b'];
+const avatar = (a: Ask) => el('i', { className: 'avatar', css: { '--c': AVATAR[[...a.from].reduce((n, c) => n + c.charCodeAt(0), 0) % AVATAR.length] } }, a.from[0]);
+
+/** 留言就是任務：射甚麼、射幾多個、片酬幾多 */
 function renderTargets() {
-  const nav = $('targets'), at = nav.scrollLeft;
-  nav.replaceChildren(...TARGETS.map((t) => {
-    const best = state.best[t.id] ?? 0;
-    const b = el('button', { title: `${t.note}，${t.distance} m。${t.tip}`, onclick: () => { state = { ...state, target: t.id }; commit(state); } },
-      el('b', {}, t.name),
-      el('span', {}, el('span', {}, t.shield ? '障壁' : `${Math.round(totalMm(t) * 10) / 10} mm`), el('span', {}, money(t.bounty))),
-      el('i', { css: { '--p': `${best * 100}%` } }));
-    b.setAttribute('aria-pressed', String(t.id === state.target));
-    b.setAttribute('aria-label', `${t.name}，${t.note}，距離 ${t.distance} 米，賞金 ${money(t.bounty)}，最佳進度 ${Math.floor(best * 100)}%`);
+  const nav = $('targets'), at = nav.scrollLeft, now = askOf(state).key;
+  nav.replaceChildren(...asksOf(state).map((a) => {
+    const t = targetFor(a), best = a.key === 'encore' ? 0 : state.best[a.key] ?? 0;
+    const b = el('button', { title: t.tip, className: a.key === 'encore' ? 'encore' : '', onclick: () => { if (!busy) commit({ ...state, pick: a.key }); } },
+      el('span', { className: 'who' }, avatar(a), el('b', {}, a.from), a.key === 'encore' && el('em', {}, '加場')),
+      el('q', {}, a.text),
+      el('span', { className: 'deal' }, el('span', {}, label(t)), el('span', {}, money(a.bounty))),
+      el('i', { className: 'bar', css: { '--p': `${best * 100}%` } }));
+    b.setAttribute('aria-pressed', String(a.key === now));
+    b.setAttribute('aria-label', `${a.from}：${a.text} ${label(t)}，片酬 ${money(a.bounty)}，最佳進度 ${Math.floor(best * 100)}%`);
     return b;
   }));
   nav.scrollLeft = at;
@@ -195,6 +206,7 @@ function workshop() {
     input.value = String(lo === hi ? 0 : (Math.log(state.build.slug[key] / lo) / Math.log(hi / lo)) * 100);
     input.addEventListener('input', () => {
       state = setSlug(state, { ...state.build.slug, [key]: lo * (hi / lo) ** (Number(input.value) / 100) });
+      if (step !== STEP.load) resetRitual();
       stage.setBuild(state.build);
       show();
       paint();
@@ -294,7 +306,7 @@ function openSummary() {
     const worn = priceOf(b, 'rail') * 0.4 * gun.wear, risk = unitsOf(b, 'cap').reduce((a, u) => a + u.part.price * 0.3 * unitFault(u.stats.fault, 1) * u.n, 0);
     bodyNodes.push(el('h3', {}, '性能'), el('table', {}, el('tbody', {},
       line('初速', `${sig(gun.velocity)} m/s`), line(`到靶速度（${t.distance} m）`, `${sig(impactSpeed(b, gun, t))} m/s`),
-      line(r.label, `${r.value} ${r.unit}`, `目標：${t.name}`, h.cleared ? 'up' : ''), line('炮口動能', si(gun.kinetic, 'J')),
+      line(r.label, `${r.value} ${r.unit}`, `目標：${label(t)}，共 ${mm(totalMm(t))} mm`, h.cleared ? 'up' : ''), line('炮口動能', si(gun.kinetic, 'J')),
       line('每炮充電', si(gun.energy, 'J')), line('效率', `${(gun.efficiency * 100).toFixed(1)}%`, '電能變成動能的比例'),
       line('發熱', `${(gun.heatRise * 100).toFixed(1)}%`, '每炮用去的軌道耐熱量'), line('穩定度', `${sig(supplyOf(b).stability * 100)}%`, '電源最差時仍有的能量'),
       line('每炮成本', money(gun.fee + worn + risk), `電費 ${money(gun.fee)}，軌道磨損約 ${money(worn)}，故障風險約 ${money(risk)}`))));
@@ -313,32 +325,76 @@ function openSummary() {
 }
 $('summary').addEventListener('click', openSummary);
 
-// ---------- 充電與發射 ----------
-const fireBtn = $<HTMLButtonElement>('fire');
-const [fireBar, fireText, fireSub] = ['i', 'span', 'small'].map((s) => fireBtn.querySelector<HTMLElement>(s)!);
-let q = 0, limit = 1.2, holding = false, raf = 0;
+// ---------- 發射程序：裝彈 → 合閘 → 充電 → 揭蓋 → 發射 ----------
+const STEP = { load: 0, power: 1, charge: 2, cover: 3, fire: 4 };
+const controls = ['r-load', 'r-power', 'r-charge', 'r-fire'].map((id) => $<HTMLButtonElement>(id));
+const [loadBtn, powerBtn, chargeBtn, fireBtn] = controls;
+let step = STEP.load, q = 0, limit = 1.2, holding = false, raf = 0;
 
-function paintFire(on: boolean) {
-  fireBtn.classList.toggle('on', on);
-  fireBtn.classList.toggle('over', on && q > 1);
-  fireBar.style.setProperty('--q', String(on ? q / limit : 1));
-  fireText.textContent = on ? `${Math.round(q * 100)}%` : '按住充電';
-  fireSub.textContent = !on ? '放手發射' : q > 1 ? '超充中，更傷軌道' : '放手發射';
+const caption = (b: HTMLElement, text: string) => { b.querySelector('b')!.textContent = text; };
+function paintRitual() {
+  const at = [STEP.load, STEP.power, STEP.charge, STEP.cover];
+  controls.forEach((b, i) => {
+    const now = i === 3 ? step >= STEP.cover : step === at[i], done = i < 3 && step > at[i];
+    b.className = now ? 'now' : done ? 'done' : '';
+    b.style.setProperty('--p', done ? '1' : '0');
+    b.setAttribute('aria-disabled', String(!now && !(i === 2 && done)));
+  });
+  // 插蘇年代沒有保險蓋
+  const bare = stage.rank < 2, open = bare || step === STEP.fire;
+  fireBtn.classList.toggle('open', open);
+  fireBtn.style.setProperty('--p', open ? '1' : '0');
+  caption(loadBtn, step > STEP.load ? '已裝彈' : '裝彈');
+  caption(powerBtn, step > STEP.power ? (bare ? '已通電' : '已合閘') : bare ? '插電' : stage.rank === 3 ? '合主電閘' : '合閘');
+  caption(chargeBtn, step > STEP.charge ? '再按可補電' : '按住充電');
+  caption(fireBtn, open ? '發射' : '揭保險蓋');
+  $('ritual').dataset.rank = String(stage.rank);
+  paintDial();
+}
+function paintDial() {
+  limit = simulate() ? bankOf(state.build).overcharge : 1.2;
+  chargeBtn.style.setProperty('--a', `${-90 + 180 * Math.min(1, q / limit)}deg`);
+  chargeBtn.style.setProperty('--safe', String(100 / limit));
+  chargeBtn.querySelector('output')!.textContent = `${Math.round(q * 100)}%`;
+  chargeBtn.classList.toggle('over', q > 1);
+  chargeBtn.classList.toggle('held', holding);
+}
+function advance(to: number) {
+  const inside = $('ritual').contains(document.activeElement);
+  step = to;
+  paintRitual();
+  if (inside) controls[Math.min(3, step)].focus({ preventScroll: true });
+}
+function resetRitual() {
+  stopHold();
+  q = 0;
+  stage.reset();
+  audio.stopCharge();
+  audio.hush();
+  advance(STEP.load);
+}
+const ready = () => !busy && !document.querySelector('dialog[open]') && !$('ritual').classList.contains('off');
+
+function doLoad() { if (!ready() || step !== STEP.load) return; stage.load(); audio.load(stage.rank); advance(STEP.power); }
+function doPower() { if (!ready() || step !== STEP.power) return; stage.breaker(); audio.breaker(stage.rank); advance(STEP.charge); }
+function doCover() { if (!ready() || step !== STEP.cover) return; stage.arm(); audio.arm(stage.rank); advance(STEP.fire); }
+function doFire() {
+  if (!ready() || step !== STEP.fire) return;
+  const r = shoot(state, q, Math.random);
+  if (r) launch(r.state, r.shot);
 }
 
 function startCharge() {
-  if (holding || busy || fireBtn.disabled) return;
+  if (holding || !ready() || step < STEP.charge) return;
   const gun = simulate();
   if (!gun) return;
   const cap = bankOf(state.build);
   holding = true;
   limit = cap.overcharge;
-  fireBtn.style.setProperty('--full', `${100 / limit}%`);
-  q = 0;
   // 越大的炮充得越久，但不會悶
   const seconds = 0.9 + clamp01(Math.log10(gun.energy / 5e3) / 3) * 1.3;
   let last = performance.now();
-  const step = (now: number) => {
+  const tick = (now: number) => {
     if (!holding) return;
     // 首格的 now 可能早於 last；慢機掉格時每格最多計 0.1 秒
     const was = q;
@@ -347,36 +403,36 @@ function startCharge() {
     if (was <= 1 && q > 1 && chargeRate(1.001, seconds, cap.leak) <= 0) q = 1;
     last = now;
     if (q >= limit) {
-      cancelCharge();
+      // 跳掣：電閘彈開，要重新合閘；彈芯仍在膛內
+      stopHold();
+      q = 0;
+      stage.trip();
+      audio.stopCharge();
       audio.trip();
-      toast('跳掣！充電過頭，今次沒有發射');
+      toast('跳掣！充電過頭，要重新合閘');
+      advance(STEP.power);
       return;
     }
     stage.charge = q;
     audio.charge(q);
-    paintFire(true);
-    raf = requestAnimationFrame(step);
+    paintDial();
+    raf = requestAnimationFrame(tick);
   };
-  raf = requestAnimationFrame(step);
+  raf = requestAnimationFrame(tick);
 }
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
 const clamp01 = (x: number) => clamp(x, 0, 1);
 
-function cancelCharge() {
-  holding = false;
-  cancelAnimationFrame(raf);
-  stage.charge = 0;
-  audio.stopCharge();
-  paintFire(false);
-}
-
+function stopHold() { holding = false; cancelAnimationFrame(raf); }
 function release() {
   if (!holding) return;
-  const level = q;
-  cancelCharge();
-  if (level < 0.12) { toast('按住耐一點，充夠電才放手'); return; }
-  const r = shoot(state, level, Math.random);
-  if (r) launch(r.state, r.shot);
+  stopHold();
+  paintDial();
+  if (q < 0.12) { toast('按住耐一點，充夠電才放手'); return; }
+  if (step === STEP.charge) {
+    if (stage.rank < 2) { stage.arm(); audio.arm(1); }
+    advance(stage.rank < 2 ? STEP.fire : STEP.cover);
+  }
 }
 
 function launch(next: GameState, shot: Shot) {
@@ -385,7 +441,9 @@ function launch(next: GameState, shot: Shot) {
   // 先存檔：中途關頁也不會失去獎金
   state = next;
   write(KEY, JSON.stringify(state));
-  fireBtn.disabled = true;
+  q = 0;
+  audio.stopCharge();
+  $('ritual').classList.add('off');
   for (const id of ['targets', 'hint', 'summary']) $(id).hidden = true;
   $('shop').inert = true;
   $<HTMLButtonElement>('reset').disabled = true;
@@ -398,12 +456,12 @@ function launch(next: GameState, shot: Shot) {
     near: () => audio.whoosh(power),
     impact: () => {
       audio.impact(bounced ? 'shield' : shot.target.layers[0].material, power);
-      if (!bounced) { $('depth').hidden = false; big.textContent = '0'; }
+      if (!bounced) { $('depth').hidden = false; big.textContent = '0'; small.textContent = ''; }
     },
-    depth: (d) => { big.textContent = `${mm(d)} mm`; },
+    depth: (d) => { big.textContent = shot.target.n > 1 ? `${piecesThrough(shot.target, d)} / ${shot.target.n}` : `${mm(d)} mm`; },
     layer: (i) => {
       const l = shot.target.layers[i];
-      small.textContent = `第 ${i + 1} 層：${MATERIALS[l.material].name} ${l.mm} mm`;
+      small.textContent = `${MATERIALS[l.material].name} ${l.mm} mm`;
       if (i) audio.impact(l.material, power);
     },
     burst: () => audio.burst(shot.target.layers[0].material, power),
@@ -413,25 +471,29 @@ function launch(next: GameState, shot: Shot) {
 }
 
 function finish(shot: Shot) {
-  const { hit, gun, pay, target, fee, fault, blown, net } = shot;
+  const { hit, gun, pay, target, fee, fault, blown, net, fresh } = shot;
   const box = $('result');
-  const bounced = hit.shieldRatio !== null && hit.shieldRatio < 1;
+  const bounced = hit.shieldRatio !== null && hit.shieldRatio < 1, through = piecesThrough(target, hit.depth);
   $('depth').hidden = true;
-  box.querySelector('h2')!.textContent = bounced ? '叮！完全彈開' : hit.cleared ? '貫穿！' : `打入 ${mm(hit.depth)} mm`;
+  box.querySelector('h2')!.textContent = bounced ? '叮！完全彈開' : hit.cleared ? (target.n > 1 ? `一炮穿 ${target.n} ${target.unit}！` : '射穿了！')
+    : target.n > 1 ? `射穿 ${through} / ${target.n} ${target.unit}` : `打入 ${mm(hit.depth)} mm`;
   box.querySelector('.why')!.textContent = bounced
     ? `衝擊強度只有${target.name}障壁的 ${(hit.shieldRatio! * 100).toPrecision(2)}%。`
     : hit.cleared ? `初速 ${sig(gun.velocity)} m/s，穿出後仍有 ${sig(hit.exitVelocity)} m/s。`
-      : `初速 ${sig(gun.velocity)} m/s，還差 ${mm(hit.total - hit.depth)} mm 才貫穿。`;
+      : `初速 ${sig(gun.velocity)} m/s，還差 ${mm(hit.total - hit.depth)} mm 才全部射穿。`;
   if (fault) box.querySelector('.why')!.textContent += '有一組「' + blown + '」爆了，今炮少了電。';
   box.querySelector('dl')!.replaceChildren(...([
-    pay.fresh > 0 && pair('新紀錄', money(pay.fresh)),
-    pay.repeat > 0 && pair('重複深度', money(pay.repeat)),
-    pay.clear > 0 && pair('首次貫穿獎金', money(pay.clear)),
-    !pay.fresh && !pay.repeat && !pay.clear && pair('安慰獎', money(pay.total)),
+    pair('影片觀看', count(shot.views)),
+    pay.clear > 0 && pair('完成留言', money(pay.clear)),
+    pay.clear === 0 && pair(pay.fresh > 0 ? '有進步，廣告費' : '重複的片，廣告費', money(pay.total)),
     fee > 0 && pair('電費', `−${money(fee)}`),
     fault > 0 && pair('更換電容', `−${money(fault)}`),
     pair('淨收入', net < 0 ? `−${money(-net)}` : money(net)),
   ] as (Node | false)[]).filter((x): x is Node => !!x));
+  const reply = $('reply');
+  reply.hidden = !fresh;
+  if (fresh) reply.replaceChildren(avatar(fresh), el('p', {}, el('b', {}, fresh.from), el('span', {}, fresh.text)));
+  $('again').textContent = fresh ? '接！拍下一條' : hit.cleared ? '拍下一條' : '返回工作台';
   box.hidden = false;
   $('money').textContent = money(state.money);
   audio.cash();
@@ -447,21 +509,63 @@ function goHome() {
   $('shop').inert = false;
   $<HTMLButtonElement>('reset').disabled = false;
   stage.home();
+  resetRitual();
   render();
+  $('targets').querySelector('[aria-pressed="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
 
-fireBtn.addEventListener('pointerdown', (e) => { if (e.button === 0) { fireBtn.setPointerCapture(e.pointerId); startCharge(); } });
-fireBtn.addEventListener('pointerup', release);
-fireBtn.addEventListener('pointercancel', cancelCharge);
-fireBtn.addEventListener('contextmenu', (e) => e.preventDefault());
-const isFireKey = (e: KeyboardEvent) => e.code === 'Space' && !(e.target instanceof HTMLButtonElement && e.target !== fireBtn);
-addEventListener('keydown', (e) => {
-  if (!isFireKey(e) || document.querySelector('dialog[open]')) return;
-  e.preventDefault();
-  if (!e.repeat) startCharge();
+/** 推桿、電閘、保險蓋：可以拖，輕按亦可 */
+function lever(b: HTMLButtonElement, axis: 'x' | 'y', sign: 1 | -1, travel: number, want: () => boolean, run: () => void) {
+  let from: number | null = null, moved = 0;
+  const at = (e: PointerEvent) => (axis === 'x' ? e.clientX : e.clientY);
+  b.addEventListener('pointerdown', (e) => {
+    if (e.button || !want()) return;
+    b.setPointerCapture(e.pointerId);
+    from = at(e); moved = 0;
+  });
+  b.addEventListener('pointermove', (e) => {
+    if (from === null) return;
+    moved = Math.max(0, (at(e) - from) * sign) / travel;
+    b.classList.add('drag');
+    b.style.setProperty('--p', String(Math.min(1, moved)));
+    if (moved >= 1) { from = null; b.classList.remove('drag'); run(); }
+  });
+  const end = () => {
+    if (from === null) return;
+    from = null;
+    b.classList.remove('drag');
+    // 幾乎沒動 = 輕按；拖過一半也算完成
+    if (moved < 0.08 || moved > 0.5) run(); else paintRitual();
+  };
+  b.addEventListener('pointerup', end);
+  b.addEventListener('pointercancel', () => { from = null; b.classList.remove('drag'); paintRitual(); });
+  // 讀屏軟件只會送出 click
+  b.addEventListener('click', (e) => { if (e.detail === 0 && want()) run(); });
+}
+lever(loadBtn, 'x', 1, 60, () => ready() && step === STEP.load, doLoad);
+lever(powerBtn, 'y', 1, 44, () => ready() && step === STEP.power, doPower);
+lever(fireBtn, 'y', -1, 40, () => ready() && step === STEP.cover, doCover);
+fireBtn.addEventListener('pointerdown', (e) => { if (e.button === 0 && step === STEP.fire) doFire(); });
+fireBtn.addEventListener('click', (e) => { if (e.detail === 0 && step === STEP.fire) doFire(); });
+chargeBtn.addEventListener('pointerdown', (e) => { if (e.button === 0) { chargeBtn.setPointerCapture(e.pointerId); startCharge(); } });
+chargeBtn.addEventListener('pointerup', release);
+chargeBtn.addEventListener('pointercancel', release);
+// 讀屏軟件按不住：啟動一次開始充，再啟動一次停
+chargeBtn.addEventListener('click', (e) => { if (e.detail === 0) { if (holding) release(); else startCharge(); } });
+$('ritual').addEventListener('contextmenu', (e) => e.preventDefault());
+$('ritual').addEventListener('pointerdown', (e) => {
+  const i = controls.indexOf((e.target as HTMLElement).closest('button') as HTMLButtonElement);
+  if (ready() && i > Math.min(step, 3)) toast(['先裝彈', '先合閘', '先充電'][Math.min(step, 2)]);
 });
-addEventListener('keyup', (e) => { if (isFireKey(e)) { e.preventDefault(); release(); } });
-addEventListener('blur', cancelCharge);
+// 空白鍵：一直按就順序做完整套程序，充電那步要按住
+const isRitualKey = (e: KeyboardEvent) => e.code === 'Space' && !(e.target instanceof HTMLButtonElement && !controls.includes(e.target));
+addEventListener('keydown', (e) => {
+  if (!isRitualKey(e) || document.querySelector('dialog[open]')) return;
+  e.preventDefault();
+  if (!e.repeat) [doLoad, doPower, startCharge, doCover, doFire][step]();
+});
+addEventListener('keyup', (e) => { if (isRitualKey(e)) { e.preventDefault(); release(); } });
+addEventListener('blur', release);
 $('view').addEventListener('pointerdown', () => { if (busy) stage.speed = 3; });
 $('again').addEventListener('click', goHome);
 
@@ -479,7 +583,7 @@ sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); 
 $('yes').addEventListener('click', () => { dialog.close(); slot = 'cap'; commit(newGame()); });
 
 paintMute();
-paintFire(false);
 stage.setBuild(state.build);
+paintRitual();
 render();
 if (saved.note) { write(KEY, JSON.stringify(state)); toast(saved.note, 6000); }
