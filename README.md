@@ -31,6 +31,10 @@ npm run dev
 | `src/sim/physics.ts` | 電路與發射模擬、穿深、力場、瓶頸提示 |
 | `src/sim/game.ts` | 買賣、維修、獎金、存檔 |
 | `src/render/` | Three.js 舞台與程式生成的低多邊形模型 |
+| `src/render/stage.ts` | 場景、鏡頭，以及一炮的分鏡：膛內 → 出膛慢鏡 → 追尾 → 觸靶 → 穿甲 → 貫穿或彈開 |
+| `src/render/fx.ts` | 粒子、碎屑、閃電、激波（固定容量緩衝） |
+| `src/render/post.ts` | 光暈、衝擊波扭曲、徑向模糊；連續太慢會自動降質 |
+| `src/render/target.ts` | 目標：坑道、熔化、裂紋由 shader 按深度計算，貫穿後換成碎塊 |
 | `tests/bot.ts` | 自動遊玩的機械人，用來檢查經濟平衡 |
 
 ## 模擬

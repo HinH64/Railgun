@@ -160,6 +160,7 @@ dialog::backdrop { background: #0b2629b0; }
 #nogl { position: fixed; inset: 0; display: grid; place-items: center; padding: 32px; background: var(--deep); text-align: center; font-size: 18px; }
 
 @media (min-width: 861px) { #result { left: auto; right: 14px; translate: none; width: 380px; } }
+@media (min-width: 861px) and (max-width: 1180px) { #gauges { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; } #gauges dd { font-size: 20px; } #gauges i { margin-top: 2px; height: 4px; } }
 @media (max-width: 860px) {
   #app { grid-template: auto minmax(240px, 42fr) auto minmax(0, 46fr) / minmax(0, 1fr); grid-template-areas: 'head' 'stage' 'console' 'shop'; }
   header { padding: 4px 12px; }

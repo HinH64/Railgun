@@ -47,6 +47,7 @@ function toast(text: string, ms = 1800) {
 let stage: Stage;
 try {
   stage = new Stage($<HTMLCanvasElement>('view'));
+  if (import.meta.env.DEV) Object.assign(window, { stage }); // 逐格截圖用
 } catch (e) {
   $('nogl').hidden = false;
   throw e;
@@ -392,7 +393,9 @@ function launch(next: GameState, shot: Shot) {
   const bounced = shot.hit.shieldRatio !== null && shot.hit.shieldRatio < 1;
   const [big, small] = [$('depth').querySelector('b')!, $('depth').querySelector('span')!];
   stage.play(shot, {
+    rail: () => audio.rail(power),
     launch: () => audio.fire(power),
+    near: () => audio.whoosh(power),
     impact: () => {
       audio.impact(bounced ? 'shield' : shot.target.layers[0].material, power);
       if (!bounced) { $('depth').hidden = false; big.textContent = '0'; }
@@ -403,6 +406,8 @@ function launch(next: GameState, shot: Shot) {
       small.textContent = `第 ${i + 1} 層：${MATERIALS[l.material].name} ${l.mm} mm`;
       if (i) audio.impact(l.material, power);
     },
+    burst: () => audio.burst(shot.target.layers[0].material, power),
+    far: () => audio.far(power),
     end: () => finish(shot),
   });
 }
