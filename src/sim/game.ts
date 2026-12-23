@@ -16,15 +16,18 @@ export interface GameState {
   shots: number;
 }
 
-export const START_MONEY = 200;
 const REPAIR_RATE = 0.4;
 const FAULT_RATE = 0.3; // 爆一組電容的維修費（佔售價）
 
-export const newBuild = (): Build => ({
-  items: { power: { socket: 1 }, cap: {}, shaper: {}, rail: {}, armature: {}, projectile: { coin: 1 }, frame: {}, cooling: {} },
+const build = (cap: Record<string, number>, rail: Record<string, number>): Build => ({
+  items: { power: { socket: 1 }, cap, shaper: {}, rail, armature: {}, projectile: { coin: 1 }, frame: {}, cooling: {} },
   slug: { ...COIN },
 });
-export const newGame = (): GameState => ({ version: 4, money: START_MONEY, build: newBuild(), health: 1, heat: 0, best: {}, pick: ASKS[0].key, encore: null, views: 0, shots: 0 });
+/** 只有免費的插座和硬幣 */
+export const bareBuild = () => build({}, {});
+/** 開局送一支最低級的炮，身上沒有錢 */
+export const newBuild = () => build({ salvage: 1 }, { strip: 1 });
+export const newGame = (): GameState => ({ version: 4, money: 0, build: newBuild(), health: 1, heat: 0, best: {}, pick: ASKS[0].key, encore: null, views: 0, shots: 0 });
 
 /** 目前可以接的留言 */
 export const asksOf = (s: GameState): Ask[] => [...upcoming(s.best), ...(s.encore ? [s.encore] : []), ...(showVisitor(s.best) ? [VISITOR] : [])];
@@ -201,10 +204,10 @@ export function load(raw: string | null): Loaded {
     if (s.version === 1) {
       // 舊零件全數折現，讓玩家用新系統重砌
       const value = Object.values(s.build ?? {}).reduce((m: number, id) => m + (V1_PRICE[id as string] ?? 0), 0);
-      return { state: { ...fresh, money: Math.max(START_MONEY, Math.round(num(s.money, 0)) + value), best, pick: upcoming(best)[0].key, shots: num(s.shots, 0) }, note: '零件系統已更新：舊零件全數原價折現，請重新砌炮' };
+      return { state: { ...fresh, money: Math.max(0, Math.round(num(s.money, 0)) + value), best, pick: upcoming(best)[0].key, shots: num(s.shots, 0) }, note: '零件系統已更新：舊零件全數原價折現，請重新砌炮' };
     }
     if (![2, 3, 4].includes(s.version)) return { state: fresh, note: null };
-    const build = newBuild();
+    const build = bareBuild();
     // 第二版每個部件只有一款：parts + qty，直接轉成 items
     const items: Items = s.version >= 3 ? s.build?.items : Object.fromEntries(SLOTS.map(({ id }) => [id, s.build?.parts?.[id] ? { [s.build.parts[id]]: s.build.qty?.[id] } : {}]));
     for (const { id: slot } of SLOTS) {
@@ -215,7 +218,7 @@ export function load(raw: string | null): Loaded {
     build.slug = fitSlug(idOf(build, 'projectile')!, { length: num(s.build?.slug?.length, 0.05), diameter: num(s.build?.slug?.diameter, 0.01) });
     return {
       state: {
-        ...fresh, build, best, money: Math.max(0, num(s.money, START_MONEY)), health: clamp(num(s.health, 1), 0, 1), heat: clamp(num(s.heat, 0), 0, 3),
+        ...fresh, build, best, money: Math.max(0, num(s.money, 0)), health: clamp(num(s.health, 1), 0, 1), heat: clamp(num(s.heat, 0), 0, 3),
         pick: isKey(s.pick) ? s.pick : upcoming(best)[0].key, encore: readAsk(s.encore), views: Math.max(0, num(s.views, 0)), shots: num(s.shots, 0),
       }, note: s.version === 4 ? null : '目標改為觀眾留言，你的炮和錢都保留',
     };

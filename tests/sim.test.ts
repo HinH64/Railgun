@@ -4,7 +4,7 @@ import { STATS } from '../src/sim/statinfo';
 import { KINDS, label, piecesThrough, stack, totalMm } from '../src/sim/targets';
 import { ASKS, VISITOR, askAt, drawEncore, targetFor, upcoming } from '../src/sim/requests';
 import { bankOf, chargeRate, coolDown, fireGun, hitTarget, impactSpeed, penetration, supplyOf } from '../src/sim/physics';
-import { addBlock, addOne, bailout, buy, load, newBuild, newGame, payout, planBuy, removeOne, repair, sell, setSlug, shoot, targetOf, type GameState } from '../src/sim/game';
+import { addBlock, addOne, bailout, bareBuild, buy, load, newBuild, newGame, payout, planBuy, removeOne, repair, sell, setSlug, shoot, targetOf, type GameState } from '../src/sim/game';
 import { rng } from './bot';
 
 const make = (parts: Partial<Record<Slot, string | null>>, qty: Partial<Record<Slot, number>> = {}, slug = { length: 0.08, diameter: 0.01 }): Build => {
@@ -70,7 +70,7 @@ describe('每個數值都會影響模擬', () => {
 
 describe('物理', () => {
   it('零件未齊或掛位超標不能開炮', () => {
-    expect(fireGun(newBuild())).toBeNull();
+    expect(fireGun(bareBuild())).toBeNull();
     expect(fireGun(make({ cap: 'salvage', rail: 'strip' }, { cap: 9 }))).toBeNull();
   });
   it('動能永遠少於輸入電能', () => {
@@ -200,9 +200,12 @@ describe('買賣', () => {
 describe('留言', () => {
   it('第一條片由紙皮開始，起步炮一炮就穿', () => {
     expect(targetOf(newGame()).id).toBe('paper');
-    let s: GameState = newGame();
-    for (const id of ['desktop', 'strip']) s = buy(s, PART[id])!;
-    const { shot, state } = shoot(s, 1, () => 0.5)!;
+    // 開局沒有錢，但已有一支最低級的炮，毋須購物
+    expect(newGame().money).toBe(0);
+    expect(unitsOf(newGame().build, 'cap').concat(unitsOf(newGame().build, 'rail') as never[]).every((u) => u.part.tier === 1)).toBe(true);
+    const { shot, state } = shoot(newGame(), 1, () => 0.5)!;
+    expect(shoot(newGame(), 0.5, () => 0.5)!.shot.hit.cleared).toBe(false);
+    expect(state.money).toBe(ASKS[0].bounty);
     expect(shot.hit.cleared).toBe(true);
     expect(shot.pay.total).toBe(ASKS[0].bounty);
     expect(state.encore).not.toBeNull();
@@ -254,14 +257,14 @@ describe('發射與存檔', () => {
     expect(r.state.heat).toBeGreaterThan(0);
   });
   it('破產又缺零件時會補助', () => {
-    expect(bailout({ ...newGame(), money: 3 })!.money).toBe(PART.salvage.price + PART.strip.price);
+    expect(bailout({ ...newGame(), money: 3, build: bareBuild() })!.money).toBe(PART.salvage.price + PART.strip.price);
     expect(bailout(newGame())).toBeNull();
   });
   it('存檔可以還原，壞檔重開', () => {
     const s = { ...rich(T2), health: 0.5 };
     expect(load(JSON.stringify(s)).state).toEqual(s);
     expect(load('{oops').state).toEqual(newGame());
-    expect(load(JSON.stringify({ ...newGame(), build: { items: { rail: { nope: 2 }, cap: { strip: 1 }, power: 7 } } })).state.build).toEqual({ ...newBuild(), slug: { length: 0.002, diameter: 0.0255 } });
+    expect(load(JSON.stringify({ ...newGame(), build: { items: { rail: { nope: 2 }, cap: { strip: 1 }, power: 7 } } })).state.build).toEqual({ ...bareBuild(), slug: { length: 0.002, diameter: 0.0255 } });
   });
   it('第二版存檔原封不動轉過來', () => {
     const old = { ...newGame(), version: 2, health: 0.6, build: {

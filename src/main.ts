@@ -597,7 +597,7 @@ const dialog = $<HTMLDialogElement>('confirm');
 $('reset').addEventListener('click', () => { fold('menu', 'tools', false); dialog.showModal(); });
 $('no').addEventListener('click', () => dialog.close());
 sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
-$('yes').addEventListener('click', () => { dialog.close(); slot = 'cap'; commit(newGame()); openShop(true); });
+$('yes').addEventListener('click', () => { dialog.close(); slot = 'cap'; commit(newGame()); openShop(false); });
 
 paintMute();
 stage.setBuild(state.build);
