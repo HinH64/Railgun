@@ -3,6 +3,7 @@ import * as T from 'three';
 import { PART, idOf, qtyOf, tierOf, unitsOf, type Build, type Slot, type Slug, type Stats } from '../sim/parts';
 import { M, box, cable, cyl, group, torus } from './kit';
 import { buildShell } from './shell';
+import { buildBody, type Bay } from './body';
 
 export const AXIS = 1.15;
 const range = (n: number) => Array.from({ length: n }, (_, i) => i);
@@ -258,6 +259,34 @@ export function layout(b: Build): Layout {
   };
 }
 
+/** 每個艙體要包住的範圍：同款的一組電容或電源一個艙 */
+function baysOf(b: Build, at: Layout): Bay[] {
+  const out: Bay[] = [], rail = tierOf(b, 'rail');
+  const banks = (zone: 'cap' | 'power', spots: Spot[], grids: Grid[], half: number[], height: number[]) => {
+    for (const id of new Set(spots.map((q) => q[2]))) {
+      const tier = id ? PART[id].tier : 0;
+      if (!id || (zone === 'power' && tier < 2)) continue; // 牆上的插座不是炮的一部分
+      const mine = spots.filter((q) => q[2] === id), xs = [...new Set(mine.map((q) => q[0]))].sort((x, y) => x - y), w = grids[tier].w;
+      out.push({ zone, x0: xs[0] - w / 2, x1: xs[xs.length - 1] + w / 2, cells: xs.length, z: 0, half: Math.max(...mine.map((q) => Math.abs(q[1]))) + half[tier], height: height[tier] });
+    }
+  };
+  banks('power', at.power, POWER_GRID, [0, 0, 0.56, 0.94], [0, 0, 1.78, 2.2]);
+  banks('cap', at.cap, CAP_GRID, [0, 0.54, 0.58, 1.1], [0, 1.25, 1.95, 2.5]);
+  // 電源艙伸長少少，貼住電容艙
+  const plant = out.filter((q) => q.zone === 'power').sort((x, y) => y.x1 - x.x1)[0];
+  if (plant) plant.x1 += 0.25;
+  // 電容和炮管之間：整形器和主電纜
+  const s = tierOf(b, 'shaper'), right = Math.max(...at.cap.map((q) => q[0] + CAP_GRID[q[2] ? PART[q[2]].tier : 0].w / 2));
+  out.push({ zone: 'shaper', x0: right, x1: -0.2, cells: 1, z: 0, half: Math.max([0.42, 0.42, 0.5, 0.86][s], [0.42, 0.42, 0.55, 0.8][rail]), height: Math.max([0, 1.3, 1.65, 1.85][s], [1.55, 1.55, 1.8, 2][rail]) });
+  // 冷卻逐行一個艙，向炮管那面留空走喉管
+  for (const z of new Set(at.cooling.filter((q) => q[2]).map((q) => q[1]))) {
+    const row = at.cooling.filter((q) => q[1] === z), w = (q: Spot) => COOL_STEP[PART[q[2]!].tier] / 2, tier = Math.max(...row.map((q) => PART[q[2]!].tier));
+    out.push({ zone: 'cooling', x0: Math.min(...row.map((q) => q[0] - w(q))), x1: Math.max(...row.map((q) => q[0] + w(q))), cells: Math.max(1, Math.round(row.reduce((a, q) => a + 2 * w(q), 0) / 1.3)), z, half: 0.48, height: [0, 1.62, 1.75, 2.38][tier] });
+  }
+  for (const [zone, x] of [['armature', 0.35], ['projectile', 1.75]] as const) out.push({ zone, x0: x - 0.42, x1: x + 0.42, cells: 1, z: 1.75, half: 0.32, height: 0.66 });
+  return out;
+}
+
 /** 同級不同款用不同色，一眼分得出 */
 const RECOLOR = [new Map<T.Material, T.Material>(),
   new Map<T.Material, T.Material>([[M.teal, M.yellow], [M.yellow, M.teal], [M.cream, M.ice], [M.wood, M.steel], [M.woodDark, M.dark], [M.concrete, M.steel], [M.dark, M.tungsten]]),
@@ -272,7 +301,8 @@ function paint(g: T.Object3D, variant: number) {
 export function slotKey(b: Build, slot: Slot): string {
   const own = unitsOf(b, slot).map((u) => `${u.part.id}×${u.n}`).join();
   if (slot === 'projectile') return own + b.slug.length + '/' + b.slug.diameter;
-  if (slot === 'frame') return own + railLength(b) + '/' + tierOf(b, 'rail');
+  // 外殼包住全炮，任何一件搬位都要重砌
+  if (slot === 'frame') { const at = layout(b); return own ? [own, at.muzzle, tierOf(b, 'rail'), tierOf(b, 'shaper'), ...at.cap, ...at.power, ...at.cooling].join() : own + at.muzzle; }
   if (slot === 'cooling') return own + railLength(b);
   if (slot === 'power') return own + layout(b).power[0][0];
   if (slot === 'cap') return own + tierOf(b, 'shaper');
@@ -301,7 +331,7 @@ export function buildSlot(slot: Slot, build: Build): T.Group {
     const [x, z] = spots[0], w = slot === 'projectile' ? Math.max(0.6, slugSize(single!, build.slug).len * 0.8) : 0.6;
     g.add(cyl(0.3, 0.12, M.dark, [x, 0.06, z]), cyl(0.05, 0.6, M.steel, [x, 0.36, z]), box([w, 0.06, 0.5], M.wood, [x, 0.69, z]));
   }
-  if (slot === 'frame' && single) { const shell = buildShell(single, len, tierOf(build, 'rail'), AXIS); g.add(shell.group); g.userData.shell = shell; }
+  if (slot === 'frame' && single) { const shell = buildShell(single, len, tierOf(build, 'rail'), AXIS, (k) => buildBody(k, single, AXIS, baysOf(build, at))); g.add(shell.group); g.userData.shell = shell; }
   g.userData.slot = slot;
   return g;
 }

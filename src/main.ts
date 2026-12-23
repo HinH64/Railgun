@@ -74,7 +74,11 @@ function commit(next: GameState | null, sound?: () => void) {
 
 // ---------- 收起與展開 ----------
 /** 手機上商店平時收起，把畫面留給炮；電腦版一直打開，這個 class 沒有作用 */
-function openShop(on: boolean) { $('app').classList.toggle('shopping', on); }
+function openShop(on: boolean) { $('app').classList.toggle('shopping', on); stage.select(focused()); }
+const compact = matchMedia('(max-width: 860px), (max-height: 500px)');
+/** 正在換哪個部件：它的艙門會打開。手機收起商店就全部合上 */
+const focused = () => (compact.matches && !shopping() ? null : slot);
+compact.addEventListener('change', () => stage.select(focused()));
 const shopping = () => $('app').classList.contains('shopping');
 function fold(button: string, panel: string, on: boolean) {
   $(button).setAttribute('aria-expanded', String(on));
@@ -102,7 +106,7 @@ function render() {
   $('ritual').classList.toggle('off', !gun || busy);
   paintRitual();
   stage.dress(state.livery, marksOf(state));
-  stage.select(slot);
+  stage.select(focused());
   stage.setTarget(targetOf(state));
 }
 

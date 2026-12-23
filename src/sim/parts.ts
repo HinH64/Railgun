@@ -28,7 +28,7 @@ export const SLOTS: { id: Slot; name: string; job: string; required: boolean; un
   { id: 'rail', name: '軌道', job: '逐節駁長，每個接口都有電阻。', required: true, unit: '節' },
   { id: 'armature', name: '電樞', job: '導電推彈，太快或電流太大會起弧。', required: false, unit: null },
   { id: 'projectile', name: '彈芯', job: '揀材料，再調長度和直徑。', required: true, unit: null },
-  { id: 'frame', name: '炮架', job: '連外殼：決定外形、掛位和頂到幾大後座力。', required: false, unit: null },
+  { id: 'frame', name: '炮架', job: '連全炮外殼：決定外形、掛位和頂到幾大後座力。', required: false, unit: null },
   { id: 'cooling', name: '冷卻', job: '每部只覆蓋幾節軌道，可混用。', required: false, unit: '部' },
 ];
 export const SLOT = Object.fromEntries(SLOTS.map((s) => [s.id, s])) as Record<Slot, (typeof SLOTS)[number]>;

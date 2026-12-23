@@ -12,7 +12,7 @@ skinTex.wrapS = skinTex.wrapT = T.RepeatWrapping;
 /** 一格花紋等於多少單位長 */
 export const TILE = 1.6;
 
-/** 外殼專用材質：要一齊變半透明，所以不跟其他部件共用 */
+/** 外殼專用材質，不跟其他部件共用 */
 export const S = {
   main: mat({ map: skinTex, roughness: 0.55, metalness: 0.15 }),
   second: mat({ color: '#e2452b', roughness: 0.55, metalness: 0.1 }),
@@ -20,14 +20,6 @@ export const S = {
   iron: mat({ color: '#8d9c9d', roughness: 0.4, metalness: 0.5 }),
   decal: mat({ map: decalTex, roughness: 0.8, alphaTest: 0.35, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
 };
-/** 揀軌道時外殼變半透明，看得到裡面 */
-export function xray(on: boolean) {
-  for (const m of Object.values(S)) {
-    if (m.transparent === on) continue;
-    m.transparent = on; m.opacity = on ? 0.16 : 1; m.depthWrite = !on; m.alphaTest = m === S.decal ? (on ? 0.05 : 0.35) : 0; m.needsUpdate = true;
-  }
-}
-
 interface Stock { main: string; second: string; pattern: Pattern; rough: number; metal: number }
 /** 原廠色 */
 export const STOCK: Record<string, Stock> = {
@@ -75,6 +67,8 @@ export function applyLivery(l: Livery, frame: string | null) {
     g.fillStyle = rnd() < 0.5 ? 'rgba(255,240,215,.13)' : 'rgba(20,18,15,.16)';
     wrapped(g, () => g.fillRect(x, y, w, h));
   }
+  // 橫向分色的花紋上下不重複，高身的艙體才不會多出一條色帶
+  skinTex.wrapT = pattern === 'camo' || pattern === 'hazard' ? T.RepeatWrapping : T.ClampToEdgeWrapping;
   skinTex.needsUpdate = true;
 }
 

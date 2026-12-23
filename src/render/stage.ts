@@ -7,7 +7,7 @@ import { Bolts, Chips, Domes, GLOW, PUFF, Particles, STREAK, machCone, noiseTex,
 import { isSoft } from '../sim/targets';
 import { AXIS, buildCables, buildSlot, layout, railLength, slotKey, slugMesh, slugSize } from './gun';
 import { M, box, cyl, group, dispose } from './kit';
-import { applyLivery, fillBoards, xray } from './paint';
+import { applyLivery, fillBoards } from './paint';
 import { moveShell, type Shell } from './shell';
 import { stock, type Livery } from '../sim/livery';
 import { Post } from './post';
@@ -289,6 +289,9 @@ export class Stage {
       this.gun.add(g);
       if (prev && Object.keys(prev.items[id]).join() !== Object.keys(build.items[id]).join()) this.pop = { o: g, t: 0 };
     }
+    // 藏在艙內的零件不用投影；家用插座在艙外，照投
+    const covered = !!this.shell, socket = 'socket' in build.items.power;
+    for (const id of ['power', 'cap', 'shaper', 'cooling'] as const) this.slots.get(id)?.traverse((o) => { o.userData.cast ??= o.castShadow; o.castShadow = o.userData.cast && !(covered && (id !== 'power' || !socket)); });
     if (this.cables) dispose(this.cables);
     this.cables = buildCables(build);
     this.gun.add(this.cables);
@@ -316,7 +319,6 @@ export class Stage {
   }
   private skins(dt: number, real: number, q: number) {
     const s = this.shell, firing = !!this.update;
-    xray(this.selected === 'rail' && !this.round && !this.closed && !firing);
     if (!s) { this.open = 0; return; }
     const goal = s.loose ? (firing ? (this.blast ? 1 : 0.3) : q * 0.28) : firing || this.armed ? 1 : this.closed ? clamp(q * 1.2) : 0;
     const step = firing ? dt : real, was = this.open;
@@ -329,7 +331,7 @@ export class Stage {
       if (!this.calm) { this.trauma = Math.max(this.trauma, 0.16); this.fx.burst(s.loose ? 10 : 26, () => ({ kind: PUFF, at: { x: rand(0.4, len), y: AXIS + rand(-0.4, 0.5), z: 0.45 }, v: [spread(0.3), rand(-0.1, 0.5), rand(0.8, 2.2)], size: [0.06, rand(0.2, 0.55)], life: rand(0.5, 1.1), tint: STEAM, alpha: 0.4, drag: 2.6 })); }
     }
     const rattle = this.calm ? 0 : clamp(q) ** 2 * (s.loose ? 1.5 : 0.5) + (firing && !this.blast ? 1 : 0);
-    moveShell(s, this.open, this.round && this.round.t < 0.96 ? 1 : 0, rattle, Math.min(0.06, step), this.clock);
+    moveShell(s, this.open, this.round || this.closed || firing ? null : this.selected, this.round && this.round.t < 0.96 ? 1 : 0, rattle, Math.min(0.06, step), this.clock);
   }
 
   // ---------- 開炮儀式 ----------
