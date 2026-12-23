@@ -166,7 +166,7 @@ export function fireGun(b: Build, { charge = 1, health = 1, heat: carry = 0, ene
 }
 
 /** 發射後殘留的熱：散熱越快，下一炮越涼 */
-export const coolDown = (b: Build, heat: number) => heat / (1 + cooled(b, 'rate', 0.6));
+export const coolDown = (b: Build, heat: number) => heat / (1 + cooled(b, 'rate', 0.6) + statsOf(b, 'frame')!.vent);
 
 /** 單一材料的穿深 (mm)：低速受強度限制，高速趨向流體極限 L√(ρp/ρt)；彈芯比靶軟會打折 */
 export function penetration(slug: { length: number; density: number; hardness: number }, velocity: number, mat: { density: number; strength: number; hardness: number }) {
@@ -230,7 +230,7 @@ export function bottleneck(b: Build, gun: GunResult | null, health: number): str
   }
   if (health < 0.25) return '軌道嚴重磨損，推力大減，到「軌道」頁維修。';
   if (gun.energy <= 0) return '冷卻用光了電，沒有電可以充。加電源或減冷卻。';
-  if (gun.slugLoad > 1.02) return '彈芯太幼長，在炮管內折斷。加粗、縮短，或換韌性高的材料。';
+  if (gun.slugLoad > 1.02) return qtyOf(b, 'projectile') && b.items.projectile.coin ? '硬幣頂不住這麼大的推力，會碎開。換一款彈芯。' : '彈芯太幼長，在炮管內折斷。加粗、縮短，或換韌性高的材料。';
   if (gun.chargeLimited) return '電源太弱，電容充不滿。加電源。';
   if (gun.currentLoad > 1.05) return qtyOf(b, 'armature') ? '電流超出電樞上限，正在熔蝕。換電樞或用整形器削峰。' : '電流太大，彈芯自己導電頂不住。加電樞。';
   if (gun.speedLoad > 1.02) return '太快，電樞脫離軌道起弧。換脫離速度高的電樞。';

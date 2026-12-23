@@ -4,7 +4,8 @@ import { STATS } from '../src/sim/statinfo';
 import { KINDS, label, piecesThrough, stack, totalMm } from '../src/sim/targets';
 import { ASKS, VISITOR, askAt, drawEncore, targetFor, upcoming } from '../src/sim/requests';
 import { bankOf, chargeRate, coolDown, fireGun, hitTarget, impactSpeed, penetration, supplyOf } from '../src/sim/physics';
-import { addBlock, addOne, bailout, bareBuild, buy, load, newBuild, newGame, payout, planBuy, removeOne, repair, sell, setSlug, shoot, targetOf, type GameState } from '../src/sim/game';
+import { addBlock, addOne, bailout, bareBuild, buy, load, newBuild, newGame, payout, planBuy, removeOne, repair, sell, setSlug, shoot, targetOf, type GameState, marksOf } from '../src/sim/game';
+import { stock } from '../src/sim/livery';
 import { rng } from './bot';
 
 const make = (parts: Partial<Record<Slot, string | null>>, qty: Partial<Record<Slot, number>> = {}, slug = { length: 0.08, diameter: 0.01 }): Build => {
@@ -19,9 +20,9 @@ const upTo = (key: string) => Object.fromEntries(ASKS.slice(0, ASKS.findIndex((a
 const target = (id: string) => (id === 'spaced' ? stack('rha', 6, 30000) : stack(id, 1, 5000));
 
 describe('零件資料', () => {
-  it('清單有 41 個專屬數值（重量除外）', () => {
+  it('清單有 43 個專屬數值（重量除外）', () => {
     const n = Object.values(STATS).reduce((c, rows) => c + rows.filter((r) => r.label !== '重量').length, 0);
-    expect(n).toBe(41);
+    expect(n).toBe(43);
   });
 
   it('每個數值都有說明，沒有漏寫', () => {
@@ -47,7 +48,7 @@ describe('每個數值都會影響模擬', () => {
     const g = fireGun(b, { charge: 1.1, heat: 0.4 })!;
     const spaced = target('spaced'), hard = target('ceramic');
     const bank = bankOf(b), slug = statsOf(b, 'projectile')!;
-    return JSON.stringify([g, hitTarget(b, g, spaced), hitTarget(b, g, hard), coolDown(b, 0.5), chargeRate(1, 1, bank.leak), baysTotal(b), bank.overcharge, supplyOf(b).stability, slug.lengths, slug.diameters]);
+    return JSON.stringify([g, hitTarget(b, g, spaced), hitTarget(b, g, hard), coolDown(b, 0.5), chargeRate(1, 1, bank.leak), baysTotal(b), bank.overcharge, supplyOf(b).stability, slug.lengths, slug.diameters, payout({ ...hard, bounty: 1e4 }, hitTarget(b, g, hard), 0, statsOf(b, 'frame')!.style)]);
   };
   // 三支炮分別觸發不同限制：處處超標、電源不足加長軌、超重
   const stress = make({ power: 'diesel', cap: 'rack', shaper: 'ironcore', rail: 'light', armature: 'foil', projectile: 'slug', frame: 'trestle', cooling: 'freon' }, { cap: 2, rail: 2 }, { length: 0.2, diameter: 0.007 });
@@ -269,6 +270,26 @@ describe('發射與存檔', () => {
       expect(back.build.items[p.slot], p.id).toEqual(newBuild().items[p.slot]);
       expect(back.money, p.id).toBeGreaterThanOrEqual(80);
     }
+  });
+  it('炮架的外殼：上鏡度加收入，通風影響散熱', () => {
+    const plain = make({ cap: 'salvage', rail: 'strip' }, { cap: 2 }), styled = put(plain, 'sandbag');
+    const run = (b: Build) => shoot({ ...newGame(), build: b, best: { paperx1: 1 }, pick: 'canx1' }, 1, () => 0.5)!.shot.pay;
+    expect(run(plain)).toMatchObject({ clear: 120, style: 0, total: 120 });
+    expect(run(styled)).toMatchObject({ clear: 120, style: 6, total: 126 });
+    expect(coolDown(put(plain, 'sandbag'), 1)).toBeLessThan(coolDown(plain, 1));
+    expect(coolDown(put(plain, 'bench2'), 1)).toBeGreaterThan(coolDown(plain, 1));
+    for (const p of PARTS.filter((x) => x.slot === 'frame')) expect(coolDown(put(put(plain, p.id), 'towel'), 1), p.id).toBeLessThan(1);
+  });
+  it('塗裝會存檔，亂寫的內容會變回原廠', () => {
+    const s: GameState = { ...newGame(), livery: { main: 'blue', second: 'orange', pattern: 'hazard', number: 42 } };
+    expect(load(JSON.stringify(s)).state.livery).toEqual(s.livery);
+    expect(load(JSON.stringify({ ...s, livery: undefined })).state.livery).toEqual(stock());
+    expect(load(JSON.stringify({ ...s, livery: { main: 'url(x)', second: 3, pattern: 'x', number: 1e9 } })).state.livery).toEqual(stock());
+  });
+  it('每完成一則留言，炮身多一個標記', () => {
+    expect(marksOf(newGame())).toEqual([]);
+    expect(marksOf(shoot(newGame(), 1, () => 0.5)!.state)).toEqual(['paper']);
+    expect(marksOf({ ...newGame(), best: { canx3: 1, paperx1: 1, woodx1: 0.6, visitorx1: 1 } })).toEqual(['paper', 'can', 'visitor']);
   });
   it('賣走必要零件再買其他，不能反覆領資助', () => {
     let s: GameState = newGame();

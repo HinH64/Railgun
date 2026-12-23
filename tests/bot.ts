@@ -1,4 +1,4 @@
-import { PARTS, SLOTS, baysTotal, baysUsed, countOf, countable, fitSlug, idOf, mixable, priceOf, qtyOf, unitsOf, withCount, withOnly, type Build, type Slot } from '../src/sim/parts';
+import { PARTS, SLOTS, baysTotal, baysUsed, countOf, countable, fitSlug, idOf, mixable, priceOf, qtyOf, statsOf, unitsOf, withCount, withOnly, type Build, type Slot } from '../src/sim/parts';
 import type { Target } from '../src/sim/targets';
 import { targetFor } from '../src/sim/requests';
 import { fireGun, hitTarget } from '../src/sim/physics';
@@ -82,7 +82,7 @@ export function play(maxShots: number, seed = 5, log?: (s: string) => void) {
     }
     const g = fireGun(s.build, { health: s.health, heat: s.heat });
     if (!g) throw new Error('bot stuck ' + describeBuild(s.build));
-    const pick = asksOf(s).map((a) => ({ a, v: payout(targetFor(a), hitTarget(s.build, g, targetFor(a)), a.key === 'encore' ? 0 : s.best[a.key] ?? 0).total })).sort((x, y) => y.v - x.v)[0].a;
+    const pick = asksOf(s).map((a) => ({ a, v: payout(targetFor(a), hitTarget(s.build, g, targetFor(a)), a.key === 'encore' ? 0 : s.best[a.key] ?? 0, statsOf(s.build, 'frame')!.style).total })).sort((x, y) => y.v - x.v)[0].a;
     const r = shoot({ ...s, pick: pick.key }, 1, rnd)!;
     s = r.state;
     const x = r.shot;

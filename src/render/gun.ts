@@ -2,6 +2,7 @@
 import * as T from 'three';
 import { PART, idOf, qtyOf, tierOf, unitsOf, type Build, type Slot, type Slug, type Stats } from '../sim/parts';
 import { M, box, cable, cyl, group, torus } from './kit';
+import { buildShell } from './shell';
 
 export const AXIS = 1.15;
 const range = (n: number) => Array.from({ length: n }, (_, i) => i);
@@ -271,7 +272,8 @@ function paint(g: T.Object3D, variant: number) {
 export function slotKey(b: Build, slot: Slot): string {
   const own = unitsOf(b, slot).map((u) => `${u.part.id}×${u.n}`).join();
   if (slot === 'projectile') return own + b.slug.length + '/' + b.slug.diameter;
-  if (slot === 'frame' || slot === 'cooling') return own + railLength(b);
+  if (slot === 'frame') return own + railLength(b) + '/' + tierOf(b, 'rail');
+  if (slot === 'cooling') return own + railLength(b);
   if (slot === 'power') return own + layout(b).power[0][0];
   if (slot === 'cap') return own + tierOf(b, 'shaper');
   return own;
@@ -299,6 +301,7 @@ export function buildSlot(slot: Slot, build: Build): T.Group {
     const [x, z] = spots[0], w = slot === 'projectile' ? Math.max(0.6, slugSize(single!, build.slug).len * 0.8) : 0.6;
     g.add(cyl(0.3, 0.12, M.dark, [x, 0.06, z]), cyl(0.05, 0.6, M.steel, [x, 0.36, z]), box([w, 0.06, 0.5], M.wood, [x, 0.69, z]));
   }
+  if (slot === 'frame' && single) { const shell = buildShell(single, len, tierOf(build, 'rail'), AXIS); g.add(shell.group); g.userData.shell = shell; }
   g.userData.slot = slot;
   return g;
 }

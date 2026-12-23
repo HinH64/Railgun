@@ -1,4 +1,4 @@
-// 41 個零件數值的名稱、格式和好壞方向。介面的零件卡、比較表和測試都讀這裡。
+// 43 個零件數值的名稱、格式和好壞方向。介面的零件卡、比較表和測試都讀這裡。
 import type { Slot, Stats } from './parts';
 
 export const sig = (n: number, d = 3) => (n === 0 ? '0' : Math.abs(n) >= 1000 ? Math.round(n).toLocaleString('en-US') : String(Number(n.toPrecision(d))));
@@ -78,6 +78,8 @@ export const STATS: { [S in Slot]: StatInfo<S>[] } = {
     row<'frame'>('damping', '減震', 1, '超標時減輕影響', pct()),
     row<'frame'>('accuracy', '精準度', 1, '越低越容易斜着命中', pct()),
     row<'frame'>('bays', '掛位', 1, '電源、電容、軌道和冷卻合共可裝幾多件', (n: number) => String(n)),
+    row<'frame'>('style', '上鏡度', 1, '炮越型越多人看，每條片的收入額外加成', (n: number) => `+${Math.round(n * 100)}%`),
+    row<'frame'>('vent', '外殼通風', 1, '加到軌道的散熱速度；負數代表焗熱', (n: number) => (n > 0 ? '+' : n < 0 ? '−' : '') + sig(Math.abs(n))),
   ],
   cooling: [
     row<'cooling'>('factor', '耐熱倍率', 1, '覆蓋到的軌道耐熱提升', (n: number) => `×${n}`),
@@ -92,5 +94,5 @@ export const STATS: { [S in Slot]: StatInfo<S>[] } = {
 export const HEADLINE: Record<Slot, string[]> = {
   power: ['watts', 'window', 'stability'], cap: ['energy', 'esr', 'overcharge'], shaper: ['inductance', 'saturation', 'recovery'],
   rail: ['length', 'gradient', 'heatCap'], armature: ['maxCurrent', 'mass', 'maxSpeed'], projectile: ['density', 'hardness', 'toughness'],
-  frame: ['bays', 'maxForce', 'load'], cooling: ['factor', 'coverage', 'drain'],
+  frame: ['bays', 'maxForce', 'load', 'style', 'vent', 'accuracy'], cooling: ['factor', 'coverage', 'drain'],
 };

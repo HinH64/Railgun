@@ -141,6 +141,12 @@ export function arm(rank: number) {
   for (let i = 0; i < 4; i++) { tone(52, 36, 0.16, 0.6, 'sine', 1.25 + i * 0.95); tone(48, 34, 0.16, 0.4, 'sine', 1.47 + i * 0.95); }
   cueing = false;
 }
+/** 外殼：打開是一連串鎖扣鬆開，合上是噴氣加一下悶響 */
+export function shell(open: boolean, loose: boolean) {
+  if (loose) { for (let i = 0; i < 4; i++) { noise(0.05, open ? 0.3 : 0.4, 1600, 300, { delay: i * 0.07 }); tone(190 - i * 14, 90, 0.07, 0.25, 'triangle', i * 0.07); } return; }
+  if (open) { for (let i = 0; i < 5; i++) { noise(0.03, 0.35, 5200, 1400, { delay: i * 0.12 }); tone(340 + i * 26, 210, 0.05, 0.22, 'square', i * 0.12, 0.3); } return; }
+  noise(0.7, 0.32, 8000, 1800, { type: 'highpass' }); noise(0.09, 0.6, 1400, 160, { wet: 0.4 }); tone(90, 38, 0.28, 0.7, 'sine', 0, 0.3);
+}
 export function hush() { if (cue && ctx) cue.gain.setTargetAtTime(0, ctx.currentTime, 0.02); cue = null; }
 export function impact(material: string, power: number) {
   if (material === 'shield') {

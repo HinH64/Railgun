@@ -14,7 +14,7 @@ export interface Stats {
   armature: { maxCurrent: number; mass: number; resistance: number; friction: number; maxSpeed: number };
   /** 長度與直徑由玩家調校，見 Slug；這裡是材料特性與可調範圍 */
   projectile: { density: number; hardness: number; toughness: number; drag: number; lengths: [number, number]; diameters: [number, number] };
-  frame: { maxForce: number; load: number; damping: number; accuracy: number; bays: number };
+  frame: { maxForce: number; load: number; damping: number; accuracy: number; bays: number; style: number; vent: number };
   cooling: { factor: number; rate: number; coverage: number; drain: number; weight: number };
 }
 
@@ -28,7 +28,7 @@ export const SLOTS: { id: Slot; name: string; job: string; required: boolean; un
   { id: 'rail', name: '軌道', job: '逐節駁長，每個接口都有電阻。', required: true, unit: '節' },
   { id: 'armature', name: '電樞', job: '導電推彈，太快或電流太大會起弧。', required: false, unit: null },
   { id: 'projectile', name: '彈芯', job: '揀材料，再調長度和直徑。', required: true, unit: null },
-  { id: 'frame', name: '炮架', job: '決定掛位、承重和頂到幾大後座力。', required: false, unit: null },
+  { id: 'frame', name: '炮架', job: '連外殼：決定外形、掛位和頂到幾大後座力。', required: false, unit: null },
   { id: 'cooling', name: '冷卻', job: '每部只覆蓋幾節軌道，可混用。', required: false, unit: '部' },
 ];
 export const SLOT = Object.fromEntries(SLOTS.map((s) => [s.id, s])) as Record<Slot, (typeof SLOTS)[number]>;
@@ -151,21 +151,21 @@ add('projectile', 3, material, [
   ['tantalum', '鉭鎢韌桿', 16000, '可以做到超長桿，硬度最低。', [16800, 330, 30, 0.18, 40, 1000, 5, 32]],
 ]);
 
-const frame = ([maxForce, load, damping, accuracy, bays]: number[]): Stats['frame'] => ({ maxForce, load, damping, accuracy, bays });
+const frame = ([maxForce, load, damping, accuracy, bays, style, vent]: number[]): Stats['frame'] => ({ maxForce, load, damping, accuracy, bays, style, vent });
 add('frame', 1, frame, [
-  ['trestle', '木架', 50, '二乘四木方釘成。', [5e3, 90, 0.2, 0.9, 7]],
-  ['bench2', '鐵檯架', 95, '穩陣準確，掛位最多。', [4e3, 140, 0.1, 0.93, 9]],
-  ['sandbag', '沙包座', 70, '吸震一流，準繩一般。', [8e3, 260, 0.5, 0.84, 6]],
+  ['trestle', '木架', 50, '木板箱外殼，一開炮木板就彈開。', [5e3, 90, 0.2, 0.9, 7, 0.03, 0.1]],
+  ['bench2', '鐵檯架', 95, '鐵皮罩外殼。準確，掛位最多，但焗熱。', [4e3, 140, 0.1, 0.93, 9, 0.06, -0.1]],
+  ['sandbag', '沙包座', 70, '鐵籠加盾板，通風。吸震一流，準繩一般。', [8e3, 260, 0.5, 0.84, 6, 0.05, 0.2]],
 ]);
 add('frame', 2, frame, [
-  ['welded', '焊接鋼架', 800, '工字鐵加斜撐。', [140e3, 1300, 0.2, 0.93, 11]],
-  ['truck', '貨車底盤', 1100, '掛位和承重都多，但會搖。', [90e3, 2400, 0.35, 0.87, 15]],
-  ['pile', '鋼樁座', 1300, '打入地底，準而硬淨，掛位少。', [280e3, 1700, 0.3, 0.97, 9]],
+  ['welded', '焊接鋼架', 800, '工字鐵外骨架，充電時夾臂逐個鎖緊。', [140e3, 1300, 0.2, 0.93, 11, 0.08, 0.3]],
+  ['truck', '貨車底盤', 1100, '散熱百葉車身，最涼。掛位多，但會搖。', [90e3, 2400, 0.35, 0.87, 15, 0.12, 0.5]],
+  ['pile', '鋼樁座', 1300, '厚鋼板向兩邊滑開。準而硬淨，掛位少。', [280e3, 1700, 0.3, 0.97, 9, 0.14, -0.1]],
 ]);
 add('frame', 3, frame, [
-  ['plinth', '混凝土炮座', 20000, '錨入地基，紋風不動。', [1.8e6, 16000, 0.5, 0.97, 16]],
-  ['dock', '船塢炮台', 27000, '大到可以擺成支艦炮。', [1.3e6, 30000, 0.4, 0.93, 22]],
-  ['hydraulic', '液壓減震座', 32000, '後座力再大都食得晒。', [3.6e6, 14000, 0.8, 0.98, 14]],
+  ['plinth', '混凝土炮座', 20000, '重裝甲由炮尾一路揭到炮口，密封焗熱。', [1.8e6, 16000, 0.5, 0.97, 16, 0.18, -0.2]],
+  ['dock', '船塢炮台', 27000, '艦炮塔罩，開炮前塔頂升起。', [1.3e6, 30000, 0.4, 0.93, 22, 0.25, 0]],
+  ['hydraulic', '液壓減震座', 32000, '碳纖整流罩像鱗片張開，最型。', [3.6e6, 14000, 0.8, 0.98, 14, 0.3, 0.2]],
 ]);
 
 const cooling = ([factor, rate, coverage, drain, weight]: number[]): Stats['cooling'] => ({ factor, rate, coverage, drain, weight });
@@ -197,7 +197,7 @@ export const COIN: Slug = { length: 0.002, diameter: 0.0255 };
 export const EMPTY: Pick<Stats, 'shaper' | 'armature' | 'frame'> = {
   shaper: { inductance: 0.3e-6, resistance: 0.7e-3, saturation: 1e12, recovery: 0, weight: 0 },
   armature: { maxCurrent: 90e3, mass: 0, resistance: 0.6e-3, friction: 0.12, maxSpeed: 260 },
-  frame: { maxForce: 2e3, load: 45, damping: 0, accuracy: 0.86, bays: 5 },
+  frame: { maxForce: 2e3, load: 45, damping: 0, accuracy: 0.86, bays: 5, style: 0, vent: 0 },
 };
 
 /** 某部件的所有款式，高級在前 */

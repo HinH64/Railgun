@@ -1,10 +1,12 @@
 import * as audio from './audio';
 import { Stage } from './render/stage';
-import { addBlock, addOne, askOf, asksOf, bailout, buy, load, newGame, planBuy, removeOne, repair, repairCost, resale, sell, setSlug, shoot, targetOf, unitResale, type GameState, type Shot } from './sim/game';
+import { addBlock, addOne, askOf, asksOf, bailout, buy, load, marksOf, newGame, planBuy, removeOne, repair, repairCost, resale, sell, setSlug, shoot, targetOf, unitResale, type GameState, type Shot } from './sim/game';
 import { PART, PARTS, SLOT, SLOTS, baysTotal, baysUsed, countOf, countable, idOf, mixable, priceOf, qtyOf, statsOf, tierOf, unitsOf, weightOf, type Part, type Slot } from './sim/parts';
 import { bankOf, bottleneck, chargeRate, fireGun, hitTarget, impactSpeed, supplyOf, unitFault, type GunResult } from './sim/physics';
 import { HEADLINE, STATS, kg, si, sig, type StatInfo } from './sim/statinfo';
 import { targetFor, type Ask } from './sim/requests';
+import { COLORS, PATTERNS, type Livery } from './sim/livery';
+import { STOCK } from './render/paint';
 import { MATERIALS, label, piecesThrough, totalMm } from './sim/targets';
 
 const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
@@ -55,6 +57,7 @@ try {
   $('nogl').hidden = false;
   throw e;
 }
+stage.onShell = audio.shell;
 stage.onPick = (s) => { if (!busy) { slot = s; render(); openShop(true); } };
 
 function commit(next: GameState | null, sound?: () => void) {
@@ -98,6 +101,7 @@ function render() {
   $('views').textContent = state.views ? `${count(state.views)}觀看` : '';
   $('ritual').classList.toggle('off', !gun || busy);
   paintRitual();
+  stage.dress(state.livery, marksOf(state));
   stage.select(slot);
   stage.setTarget(targetOf(state));
 }
@@ -163,6 +167,7 @@ function renderShop(gun: GunResult | null) {
   if (countable(slot) || slot === 'frame') cards.push(bays());
   if (slot === 'rail' && current) cards.push(stepper(PART[current]));
   if (slot === 'projectile') cards.push(workshop());
+  if (slot === 'frame' && current) cards.push(paintBooth(current));
   if (slot === 'rail' && current && state.health < 0.995) {
     const cost = repairCost(state);
     cards.push(press(`維修軌道至 100%：${money(cost)}`, () => commit(repair(state), audio.buyClick), 'alt', cost > state.money));
@@ -202,6 +207,37 @@ function stepper(part: Part) {
     step('−', less ? `退 ${money(unitResale(state, part))}` : '最少 1', () => less, !less, `less-${part.id}`),
     el('div', {}, el('b', {}, String(n), el('span', {}, ` ${unit}`)), el('small', {}, part.name)),
     step('＋', block === 'bays' ? '掛位已滿' : block === 'money' ? `欠 ${money(part.price - state.money)}` : price, () => addOne(state, part), !!block, `more-${part.id}`));
+}
+
+/** 噴漆房：免費，即按即見 */
+let boothOpen = false;
+function paintBooth(frame: string) {
+  const l = state.livery, stock = STOCK[frame];
+  const set = (change: Partial<Livery>, id: string) => {
+    commit({ ...state, livery: { ...l, ...change } });
+    document.getElementById(id)?.focus({ preventScroll: true });
+  };
+  const choice = (id: string, name: string, on: boolean, change: Partial<Livery>, kid: Kid, css?: Record<string, string>) => {
+    const b = el('button', { id, title: name, css, onclick: () => set(change, id) }, kid);
+    b.setAttribute('aria-pressed', String(on));
+    b.setAttribute('aria-label', name);
+    return b;
+  };
+  const colours = (label: string, key: 'main' | 'second') => {
+    const row = el('div', { className: 'swatches' }, choice(`${key}-stock`, `${label}：原廠`, !l[key], { [key]: null }, '原廠', { '--c': stock[key] }),
+      ...COLORS.map((c) => choice(`${key}-${c.id}`, `${label}：${c.name}`, l[key] === c.id, { [key]: c.id }, null, { '--c': c.hex })));
+    row.setAttribute('role', 'group'); row.setAttribute('aria-label', label);
+    return [el('p', {}, label), row];
+  };
+  const now = l.pattern ?? stock.pattern;
+  const patterns = el('div', { className: 'patterns' }, ...PATTERNS.map((p) => choice(`pattern-${p.id}`, p.name, now === p.id, { pattern: p.id }, p.name)));
+  const turn = (d: number, id: string, sign: string) => { const b = el('button', { id, onclick: () => set({ number: (l.number + d + 100) % 100 }, id) }, sign); b.setAttribute('aria-label', d > 0 ? '編號加一' : '編號減一'); return b; };
+  const booth = el('details', { className: 'booth', open: boothOpen },
+    el('summary', {}, el('b', {}, '塗裝'), el('span', {}, `免費，擊破標記 ${marksOf(state).length} 個`)),
+    ...colours('主色', 'main'), ...colours('副色', 'second'), el('p', {}, '花紋'), patterns,
+    el('div', { className: 'number' }, el('p', {}, '編號'), turn(-1, 'num-less', '−'), el('output', {}, String(l.number).padStart(2, '0')), turn(1, 'num-more', '＋')));
+  booth.addEventListener('toggle', () => { boothOpen = booth.open; });
+  return booth;
 }
 
 /** 彈芯工房：長度和直徑免費調校 */
@@ -511,7 +547,8 @@ function finish(shot: Shot) {
   box.querySelector('dl')!.replaceChildren(...([
     pair('影片觀看', count(shot.views)),
     pay.clear > 0 && pair('完成留言', money(pay.clear)),
-    pay.clear === 0 && pair(pay.fresh > 0 ? '有進步，廣告費' : '重複的片，廣告費', money(pay.total)),
+    pay.clear === 0 && pair(pay.fresh > 0 ? '有進步，廣告費' : '重複的片，廣告費', money(pay.total - pay.style)),
+    pay.style > 0 && pair('炮夠型，多人看', `+${money(pay.style)}`),
     fee > 0 && pair('電費', `−${money(fee)}`),
     fault > 0 && pair('更換電容', `−${money(fault)}`),
     pair('淨收入', net < 0 ? `−${money(-net)}` : money(net)),

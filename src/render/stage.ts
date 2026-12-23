@@ -7,6 +7,9 @@ import { Bolts, Chips, Domes, GLOW, PUFF, Particles, STREAK, machCone, noiseTex,
 import { isSoft } from '../sim/targets';
 import { AXIS, buildCables, buildSlot, layout, railLength, slotKey, slugMesh, slugSize } from './gun';
 import { M, box, cyl, group, dispose } from './kit';
+import { applyLivery, fillBoards, xray } from './paint';
+import { moveShell, type Shell } from './shell';
+import { stock, type Livery } from '../sim/livery';
 import { Post } from './post';
 import { buildTarget, type TargetModel } from './target';
 
@@ -21,6 +24,12 @@ export interface ShotHooks { rail(): void; launch(): void; near(): void; impact(
 
 export class Stage {
   onPick: (slot: Slot) => void = () => {};
+  /** 外殼開始打開、完全合上 */
+  onShell: (open: boolean, loose: boolean) => void = () => {};
+  private open = 0;
+  private blast = false;
+  private coat: { livery: Livery; marks: string[] } = { livery: stock(), marks: [] };
+  private worn = '';
   private renderer: T.WebGLRenderer;
   private scene = new T.Scene();
   private camera = new T.PerspectiveCamera(38, 1, 0.1, 400);
@@ -293,7 +302,34 @@ export class Stage {
     if (!this.update && !this.homing && (!was || was.left !== at.left || was.right !== at.right)) {
       if (was) { this.frameHome(false); this.homing = true; this.lookNow.copy(this.orbit.target); } else this.frameHome(true);
     }
+    this.dress(this.coat.livery, this.coat.marks);
     this.select(this.selected);
+  }
+  private get shell() { return this.slots.get('frame')?.userData.shell as Shell | undefined; }
+  /** 上色、編號和擊破標記 */
+  dress(livery: Livery, marks: string[]) {
+    this.coat = { livery, marks };
+    applyLivery(livery, this.build && idOf(this.build, 'frame'));
+    const s = this.shell, key = [s?.group.uuid, livery.number, ...marks].join();
+    if (s && key !== this.worn) fillBoards(s.boards, livery.number, marks);
+    this.worn = key;
+  }
+  private skins(dt: number, real: number, q: number) {
+    const s = this.shell, firing = !!this.update;
+    xray(this.selected === 'rail' && !this.round && !this.closed && !firing);
+    if (!s) { this.open = 0; return; }
+    const goal = s.loose ? (firing ? (this.blast ? 1 : 0.3) : q * 0.28) : firing || this.armed ? 1 : this.closed ? clamp(q * 1.2) : 0;
+    const step = firing ? dt : real, was = this.open;
+    this.open += clamp(goal - was, -1.5 * step, (s.loose && this.blast ? 9 : 2.6) * step);
+    if (was < 0.02 && this.open >= 0.02) this.onShell(true, s.loose);
+    if (was > 0 && this.open <= 0) {
+      this.onShell(false, s.loose);
+      // 合上時噴走餘下的熱氣
+      const len = railLength(this.build!);
+      if (!this.calm) { this.trauma = Math.max(this.trauma, 0.16); this.fx.burst(s.loose ? 10 : 26, () => ({ kind: PUFF, at: { x: rand(0.4, len), y: AXIS + rand(-0.4, 0.5), z: 0.45 }, v: [spread(0.3), rand(-0.1, 0.5), rand(0.8, 2.2)], size: [0.06, rand(0.2, 0.55)], life: rand(0.5, 1.1), tint: STEAM, alpha: 0.4, drag: 2.6 })); }
+    }
+    const rattle = this.calm ? 0 : clamp(q) ** 2 * (s.loose ? 1.5 : 0.5) + (firing && !this.blast ? 1 : 0);
+    moveShell(s, this.open, this.round && this.round.t < 0.96 ? 1 : 0, rattle, Math.min(0.06, step), this.clock);
   }
 
   // ---------- 開炮儀式 ----------
@@ -515,6 +551,7 @@ export class Stage {
         if (k === 1) {
           // ---- 出膛 ----
           hooks.launch();
+          this.blast = true;
           const m = { x: muzzle + 0.15, y: AXIS, z: 0 };
           this.flashAt({ x: muzzle + 0.9, y: AXIS + 0.3, z: 1 }, 30 + 70 * P * P);
           this.hit(0.45 + 0.5 * P, 0.3 + 0.35 * P, 6 * P);
@@ -738,6 +775,7 @@ export class Stage {
     this.speed = this.pace = 1;
     this.freeze = this.punch = 0;
     this.homing = true;
+    this.blast = false;
     this.reset();
     if (this.slug) { dispose(this.slug); this.slug = null; }
     this.cone.visible = false;
@@ -804,6 +842,7 @@ export class Stage {
     M.lamp.emissiveIntensity = 0.05 + this.lamp * 1.1 + q * 4 + (q > 1 ? rand(3) : 0);
     this.gun.traverse((o) => { if (o.userData.spin) o.rotation.z += dt * (1 + this.lit * 9 + q * 30); });
     this.ceremony(real);
+    this.skins(dt, real, q);
     if (!this.update) this.charging(q, real);
     if (this.pop) {
       this.pop.t += real * 3.2;
