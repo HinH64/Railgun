@@ -185,8 +185,8 @@ const SECTION = [0.9, 1.05, 1.25, 1.5];
 const STD_LENGTH = [1, 0.3, 1, 1.5];
 /** 底盤半闊、甲板高度、炮塔尾 */
 const HALF = 0.9, DECK = 1, HOUSE = -1.7;
-/** 電源拖車：離炮尾多遠、車板多高 */
-const HITCH = 0.95, BED = 0.42;
+/** 電源拖車：離炮尾多遠、車板多高、向正面偏多少（免得被炮塔擋住） */
+const HITCH = 0.95, BED = 0.42, ASIDE = 0.85;
 
 export interface Layout { muzzle: number; left: number; right: number; back: number; front: number; cap: Spot[]; power: Spot[]; cooling: Spot[]; armature: [number, number]; projectile: [number, number] }
 interface Plan extends Layout { deck: boolean; nose: number; tail: number; trailer: Rig['trailer'] }
@@ -234,7 +234,8 @@ function plan(b: Build): Plan {
   const tail = Math.min(cap.left - 0.12, deck && units[0] ? x - 0.08 : 0, -1.65), heavy = source.filter((u) => u.tier > 1);
   const power = columns(source.filter((u) => u.tier !== 1), POWER_GRID, deck ? tail - HITCH : cap.left - 0.35);
   const wall = columns(source.filter((u) => u.tier === 1), POWER_GRID, deck ? (heavy.length ? power.left - 0.25 : tail - 0.7) : Math.min(tail, power.left) - 0.35);
-  const trailer = deck && heavy.length ? { x0: power.left, x1: tail - HITCH, half: Math.max(...power.at.map((q) => Math.abs(q[1]) + POWER_GRID[PART[q[2]!].tier].d / 2)), bed: BED - Y } : null;
+  const trailer = deck && heavy.length ? { x0: power.left, x1: tail - HITCH, half: Math.max(...power.at.map((q) => Math.abs(q[1]) + POWER_GRID[PART[q[2]!].tier].d / 2)), bed: BED - Y, z: ASIDE } : null;
+  if (trailer) for (const q of power.at) q[1] += ASIDE;
   const at = [...power.at, ...wall.at], depth = Math.max(...at.map((q) => Math.abs(q[1]))), rack = Math.max(nose + 1.15, muzzle * 0.44);
   return { muzzle, deck, nose, tail, trailer, left: Math.min(tail - 0.5, power.left - 0.1, wall.left), right: muzzle, cap: cap.at, power: at, cooling, armature: [rack, 1.35], projectile: [rack + 1.05, 1.35], back: Math.max(2.3, depth + 1.2), front: Math.max(2.5, depth + 1.2) };
 }
