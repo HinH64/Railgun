@@ -12,15 +12,21 @@
 <div id="app">
   <header>
     <h1>磁軌工房</h1>
-    <p id="views"></p>
     <p id="money" aria-live="polite"></p>
-    <button id="mute" class="quiet" aria-pressed="false">靜音</button>
-    <button id="reset" class="quiet">重新開始</button>
+    <button id="menu" class="quiet" aria-expanded="false" aria-controls="tools">選單</button>
+    <div id="tools">
+      <p id="views"></p>
+      <button id="mute" class="quiet" aria-pressed="false">靜音</button>
+      <button id="reset" class="quiet">重新開始</button>
+    </div>
   </header>
 
   <main id="stage">
     <canvas id="view" aria-label="3D 電磁炮工作台，拖動可旋轉，點部件可更換"></canvas>
-    <nav id="targets" aria-label="觀眾留言"></nav>
+    <section id="targets" aria-label="觀眾留言">
+      <button id="job" aria-expanded="false" aria-controls="asks"></button>
+      <div id="asks" hidden></div>
+    </section>
     <p id="hint"></p>
     <button id="summary">總表</button>
     <div id="depth" hidden><b></b><span></span></div>
@@ -50,6 +56,7 @@
   <aside id="shop">
     <nav id="slots" aria-label="部件"></nav>
     <div id="cards"></div>
+    <button id="done" class="primary">完成</button>
   </aside>
 </div>
 

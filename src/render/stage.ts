@@ -231,16 +231,33 @@ export class Stage {
     this.camera.updateProjectionMatrix();
     this.post.resize(w, h);
     this.orbit.maxDistance = 30 * this.wide();
-    if (!this.update && !this.homing) this.frameHome(true);
+    if (!this.update) this.frameHome(!this.homing);
     this.post.render(0); // 改尺寸會清空畫布，即時補畫一格
   }
   /** 直向畫面要退後一點才裝得下 */
   private wide(need = 1.75) { return Math.max(1, (need / this.camera.aspect) * (Math.tan((19 * Math.PI) / 180) / Math.tan((this.fov * Math.PI) / 360))); }
   private homePose() {
-    const at = this.build ? layout(this.build) : { left: -4, right: 2 }, cx = (at.left + at.right) / 2, d = (4.6 + (at.right - at.left) * 0.88) * this.wide();
-    // 上面有留言卡片，直向畫面把炮放低一點
-    const up = this.camera.aspect < 1.5 ? d * 0.09 : d * 0.03;
-    return { look: new T.Vector3(cx, 1.25 + up, 0), pos: new T.Vector3(cx - d * 0.3, 0.95 + d * 0.2, d * 0.9) };
+    const at = this.build ? layout(this.build) : { left: -4, right: 2 }, cx = (at.left + at.right) / 2;
+    if (this.camera.aspect < 1.1) return this.fitHome(at.left, at.right);
+    const d = (4.6 + (at.right - at.left) * 0.88) * this.wide();
+    return { look: new T.Vector3(cx, 1.25 + d * 0.03, 0), pos: new T.Vector3(cx - d * 0.3, 0.95 + d * 0.2, d * 0.9) };
+  }
+  /** 直向畫面：由炮尾斜看出去，長炮沿對角線伸展，比橫看大得多。逐步退後到整支炮剛好入鏡 */
+  private fitHome(left: number, right: number) {
+    const cam = new T.PerspectiveCamera(this.fov, this.camera.aspect, 0.1, 500), look = new T.Vector3((left + right) / 2, 0.9, 0), dir = new T.Vector3(-0.72, 0.5, 0.62).normalize(), p = new T.Vector3();
+    const corners = [left - 0.6, right + 0.3].flatMap((x) => [0, 2.1].flatMap((y) => [-1.2, 1.5].map((z) => [x, y, z] as const)));
+    for (let d = 5; d < 60; d *= 1.04) {
+      cam.position.copy(look).addScaledVector(dir, d);
+      cam.lookAt(look);
+      cam.updateMatrixWorld();
+      const at = corners.map((c) => p.set(...c).project(cam).toArray()), xs = at.map((a) => a[0]), ys = at.map((a) => a[1]);
+      if (Math.max(...xs) - Math.min(...xs) > 1.86 || Math.max(...ys) - Math.min(...ys) > 1.5) continue;
+      // 近大遠小，平移鏡頭把炮放回正中
+      const h = Math.tan((this.fov * Math.PI) / 360) * d, sx = ((Math.max(...xs) + Math.min(...xs)) / 2) * h * this.camera.aspect, sy = ((Math.max(...ys) + Math.min(...ys)) / 2 + 0.04) * h;
+      const shift = new T.Vector3(1, 0, 0).applyQuaternion(cam.quaternion).multiplyScalar(sx).addScaledVector(new T.Vector3(0, 1, 0).applyQuaternion(cam.quaternion), sy);
+      return { look: look.clone().add(shift), pos: cam.position.clone().add(shift) };
+    }
+    return { look, pos: cam.position.clone() };
   }
   private frameHome(snap: boolean) {
     const { look, pos } = this.homePose();

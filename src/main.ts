@@ -55,7 +55,7 @@ try {
   $('nogl').hidden = false;
   throw e;
 }
-stage.onPick = (s) => { if (!busy) { slot = s; render(); } };
+stage.onPick = (s) => { if (!busy) { slot = s; render(); openShop(true); } };
 
 function commit(next: GameState | null, sound?: () => void) {
   if (!next) return;
@@ -68,6 +68,23 @@ function commit(next: GameState | null, sound?: () => void) {
   stage.setBuild(state.build);
   render();
 }
+
+// ---------- 收起與展開 ----------
+/** 手機上商店平時收起，把畫面留給炮；電腦版一直打開，這個 class 沒有作用 */
+function openShop(on: boolean) { $('app').classList.toggle('shopping', on); }
+const shopping = () => $('app').classList.contains('shopping');
+function fold(button: string, panel: string, on: boolean) {
+  $(button).setAttribute('aria-expanded', String(on));
+  if (panel === 'asks') $(panel).hidden = !on; else $(panel).classList.toggle('open', on);
+}
+const unfolded = (button: string) => $(button).getAttribute('aria-expanded') === 'true';
+for (const [button, panel] of [['job', 'asks'], ['menu', 'tools']]) {
+  $(button).addEventListener('click', () => fold(button, panel, !unfolded(button)));
+  // 按其他地方或 Esc 就收起
+  addEventListener('pointerdown', (e) => { const t = e.target as Node; if (unfolded(button) && !$(button).contains(t) && !$(panel).contains(t)) fold(button, panel, false); }, true);
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && unfolded(button)) { fold(button, panel, false); $(button).focus(); } });
+}
+$('done').addEventListener('click', () => openShop(false));
 
 // ---------- 畫面 ----------
 const simulate = (build = state.build, health = state.health) => fireGun(build, { health, heat: state.heat });
@@ -88,21 +105,21 @@ function render() {
 const AVATAR = ['#e2452b', '#2f7f79', '#c9772e', '#5f7f3a', '#8a4b3a', '#33596b'];
 const avatar = (a: Ask) => el('i', { className: 'avatar', css: { '--c': AVATAR[[...a.from].reduce((n, c) => n + c.charCodeAt(0), 0) % AVATAR.length] } }, a.from[0]);
 
-/** 留言就是任務：射甚麼、射幾多個、片酬幾多 */
+/** 留言就是任務：平時只顯示正在拍的一則，按一下展開全部 */
 function renderTargets() {
-  const nav = $('targets'), at = nav.scrollLeft, now = askOf(state).key;
-  nav.replaceChildren(...asksOf(state).map((a) => {
-    const t = targetFor(a), best = a.key === 'encore' ? 0 : state.best[a.key] ?? 0;
-    const b = el('button', { title: t.tip, className: a.key === 'encore' ? 'encore' : '', onclick: () => { if (!busy) commit({ ...state, pick: a.key }); } },
-      el('span', { className: 'who' }, avatar(a), el('b', {}, a.from), a.key === 'encore' && el('em', {}, '加場')),
-      el('q', {}, a.text),
-      el('span', { className: 'deal' }, el('span', {}, label(t)), el('span', {}, money(a.bounty))),
-      el('i', { className: 'bar', css: { '--p': `${best * 100}%` } }));
-    b.setAttribute('aria-pressed', String(a.key === now));
-    b.setAttribute('aria-label', `${a.from}：${a.text} ${label(t)}，片酬 ${money(a.bounty)}，最佳進度 ${Math.floor(best * 100)}%`);
+  const all = asksOf(state), now = askOf(state), part = (a: Ask) => (a.key === 'encore' ? 0 : state.best[a.key] ?? 0);
+  const deal = (a: Ask) => el('span', { className: 'deal' }, el('span', {}, label(targetFor(a))), el('span', {}, money(a.bounty)));
+  const bar = (a: Ask) => part(a) > 0 && el('i', { className: 'bar', css: { '--p': `${part(a) * 100}%` } });
+  const job = $('job');
+  job.replaceChildren(...[avatar(now), el('q', {}, now.text), deal(now), all.length > 1 && el('em', {}, `留言 ${all.length}`), bar(now)].filter((x): x is HTMLElement => !!x));
+  job.setAttribute('aria-label', `正在拍：${label(targetFor(now))}，片酬 ${money(now.bounty)}。查看全部 ${all.length} 則留言`);
+  $('asks').replaceChildren(...all.map((a) => {
+    const b = el('button', { title: targetFor(a).tip, onclick: () => { if (busy) return; commit({ ...state, pick: a.key }); fold('job', 'asks', false); $('job').focus({ preventScroll: true }); } },
+      avatar(a), el('span', { className: 'who' }, el('b', {}, a.from), a.key === 'encore' && el('em', {}, '加場')), el('q', {}, a.text), deal(a), bar(a));
+    b.setAttribute('aria-pressed', String(a.key === now.key));
+    b.setAttribute('aria-label', `${a.from}：${a.text} ${label(targetFor(a))}，片酬 ${money(a.bounty)}，最佳進度 ${Math.floor(part(a) * 100)}%`);
     return b;
   }));
-  nav.scrollLeft = at;
 }
 
 /** 目前設計對目標的預計成效 */
@@ -114,6 +131,7 @@ function reach(gun: GunResult, build = state.build) {
 }
 
 function renderGauges(gun: GunResult | null) {
+  $('hint').classList.toggle('must', !gun);
   $('hint').textContent = bottleneck(state.build, gun, state.health);
   const gauge = (label: string, value: string, unit: string, p: number, tone = '') => {
     const g = pair(label, el('span', {}, value, ' ', el('small', {}, unit)), tone);
@@ -125,7 +143,7 @@ function renderGauges(gun: GunResult | null) {
   $('gauges').replaceChildren(
     gauge('滿電初速', sig(gun.velocity), 'm/s', Math.log10(gun.velocity + 1) / 3.7),
     gauge(r.label, r.value, r.unit, r.part, r.part < 1 ? 'warn' : ''),
-    gauge(gun.currentLoad >= gun.forceLoad ? '電流負荷' : '受力負荷', `${Math.round(load * 100)}`, '%', load, load > 1.05 ? 'bad' : load > 0.85 ? 'warn' : ''),
+    gauge(gun.currentLoad >= gun.forceLoad ? '電流負荷' : '受力負荷', `${Math.round(load * 100)}`, '%', load, 'load ' + (load > 1.05 ? 'bad' : load > 0.85 ? 'warn' : '')),
     gauge('軌道狀態', `${Math.round(state.health * 100)}%`, `每炮 −${(gun.wear * 100).toFixed(1)}`, state.health, state.health < 0.25 ? 'bad' : state.health < 0.5 ? 'warn' : ''),
   );
 }
@@ -133,7 +151,7 @@ function renderGauges(gun: GunResult | null) {
 function renderShop(gun: GunResult | null) {
   $('slots').replaceChildren(...SLOTS.map((s) => {
     const units = unitsOf(state.build, s.id), id = units.length > 0, tier = tierOf(state.build, s.id), n = qtyOf(state.build, s.id);
-    const b = el('button', { className: s.required && !id ? 'need' : '', onclick: () => { slot = s.id; render(); $('cards').scrollTop = 0; } },
+    const b = el('button', { className: s.required && !id ? 'need' : '', onclick: () => { const again = slot === s.id && shopping(); slot = s.id; render(); $('cards').scrollTop = 0; openShop(!again); } },
       s.name, n > 1 && el('em', {}, `×${n}`), el('b', {}, ...[1, 2, 3].map((k) => el('i', { className: k <= tier ? 'on' : '' }))));
     b.setAttribute('aria-pressed', String(s.id === slot));
     b.setAttribute('aria-label', `${s.name}，${id ? units.map((u) => u.part.name + (u.n > 1 ? ` ${u.n} ${s.unit}` : '')).join('、') : '未安裝'}`);
@@ -141,9 +159,8 @@ function renderShop(gun: GunResult | null) {
   }));
 
   const info = SLOT[slot], current = idOf(state.build, slot);
-  const cards: Kid[] = [el('p', {}, el('b', {}, info.name), info.job)];
+  const cards: Kid[] = [el('p', { className: 'job' }, el('b', {}, info.name), info.job)];
   if (countable(slot) || slot === 'frame') cards.push(bays());
-  if (mixable(slot) && current) cards.push(el('p', { className: 'combo' }, '現有組合：', ...unitsOf<Slot>(state.build, slot).map((u, i, all) => el('b', {}, `${u.part.name} ×${u.n}${i < all.length - 1 ? '、' : ''}`))));
   if (slot === 'rail' && current) cards.push(stepper(PART[current]));
   if (slot === 'projectile') cards.push(workshop());
   if (slot === 'rail' && current && state.health < 0.995) {
@@ -373,7 +390,7 @@ function resetRitual() {
   audio.hush();
   advance(STEP.load);
 }
-const ready = () => !busy && !document.querySelector('dialog[open]') && !$('ritual').classList.contains('off');
+const ready = () => !busy && !document.querySelector('dialog[open]') && !$('ritual').classList.contains('off') && $('ritual').offsetParent !== null;
 
 function doLoad() { if (!ready() || step !== STEP.load) return; stage.load(); audio.load(stage.rank); advance(STEP.power); }
 function doPower() { if (!ready() || step !== STEP.power) return; stage.breaker(); audio.breaker(stage.rank); advance(STEP.charge); }
@@ -445,6 +462,7 @@ function launch(next: GameState, shot: Shot) {
   audio.stopCharge();
   $('ritual').classList.add('off');
   for (const id of ['targets', 'hint', 'summary']) $(id).hidden = true;
+  fold('job', 'asks', false);
   $('shop').inert = true;
   $<HTMLButtonElement>('reset').disabled = true;
   const power = clamp01(Math.log10(shot.gun.kinetic + 1) / 6.2);
@@ -511,7 +529,6 @@ function goHome() {
   stage.home();
   resetRitual();
   render();
-  $('targets').querySelector('[aria-pressed="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
 
 /** 推桿、電閘、保險蓋：可以拖，輕按亦可 */
@@ -577,13 +594,15 @@ function paintMute() {
 }
 $('mute').addEventListener('click', () => { muted = !muted; write('railgun.mute', muted ? '1' : '0'); paintMute(); });
 const dialog = $<HTMLDialogElement>('confirm');
-$('reset').addEventListener('click', () => dialog.showModal());
+$('reset').addEventListener('click', () => { fold('menu', 'tools', false); dialog.showModal(); });
 $('no').addEventListener('click', () => dialog.close());
 sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
-$('yes').addEventListener('click', () => { dialog.close(); slot = 'cap'; commit(newGame()); });
+$('yes').addEventListener('click', () => { dialog.close(); slot = 'cap'; commit(newGame()); openShop(true); });
 
 paintMute();
 stage.setBuild(state.build);
 paintRitual();
 render();
+// 零件未齊，第一件事就是買
+openShop(!simulate());
 if (saved.note) { write(KEY, JSON.stringify(state)); toast(saved.note, 6000); }
