@@ -11,6 +11,7 @@ import { applyLivery, fillBoards } from './paint';
 import { moveShell, type Shell } from './shell';
 import { stock, type Livery } from '../sim/livery';
 import { Post } from './post';
+import type { Fume } from './power';
 import { buildTarget, type TargetModel } from './target';
 
 const TARGET_X = 44, CLIFF_X = 86;
@@ -73,6 +74,7 @@ export class Stage {
   private calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   /** 0..1.2，充電時的亮度 */
   charge = 0;
+  private vents: T.Object3D[] = [];
   /** 1 = 插蘇，2 = 電閘，3 = 主電閘；級數越高，開炮儀式越隆重 */
   rank = 1;
   private lit = 0;
@@ -292,9 +294,11 @@ export class Stage {
       this.gun.add(g);
       if (prev && Object.keys(prev.items[id]).join() !== Object.keys(build.items[id]).join()) this.pop = { o: g, t: 0 };
     }
-    // 藏在艙內的零件不用投影；家用插座在艙外，照投
-    const covered = !!this.shell, socket = 'socket' in build.items.power;
-    for (const id of ['power', 'cap'] as const) this.slots.get(id)?.traverse((o) => { o.userData.cast ??= o.castShadow; o.castShadow = o.userData.cast && !(covered && (id !== 'power' || !socket)); });
+    // 藏在艙內的電容不用投影
+    const covered = !!this.shell;
+    this.slots.get('cap')?.traverse((o) => { o.userData.cast ??= o.castShadow; o.castShadow = o.userData.cast && !covered; });
+    this.vents = [];
+    this.slots.get('power')?.traverse((o) => { if (o.userData.fume) this.vents.push(o); });
     if (this.cables) dispose(this.cables);
     this.cables = buildCables(build);
     this.gun.add(this.cables);
@@ -436,6 +440,17 @@ export class Stage {
   }
 
   /** 按時間累積，與格數無關：每秒 rate 次 */
+  /** 合閘後發電機開動：柴油機黑煙、燃氣機白汽、燃氣輪機熱浪；充電時更猛 */
+  private fumes(dt: number) {
+    if (this.calm || this.lit < 0.3 || this.update) return;
+    const push = this.lit * (1 + 1.6 * Math.max(0, this.charge));
+    this.vents.forEach((o, i) => {
+      const p = o.getWorldPosition(new T.Vector3()), kind = o.userData.fume as Fume, at = { x: p.x, y: p.y, z: p.z };
+      const [rate, tint, alpha, up, size] = ({ smoke: [11, SMOKE, 0.5, 1.5, 0.42], steam: [6, STEAM, 0.3, 0.9, 0.26], heat: [16, STEAM, 0.16, 3.6, 0.6] } as const)[kind];
+      this.every('fume' + i, rate * push, dt, () => this.fx.emit({ kind: PUFF, at, v: [-rand(0.1, 0.5), up * rand(0.7, 1.2), spread(0.25)], size: [0.06, size * rand(0.7, 1.2)], life: rand(0.5, 1.1), tint, alpha, drag: 1.2 }));
+      if (kind === 'heat') this.every('burn' + i, 20 * push, dt, () => this.fx.emit({ kind: GLOW, at, v: [0, 1.2, 0], size: [0.1, 0.2], life: 0.1, hot: [1.6, 0.7, 0.25] }));
+    });
+  }
   private every(key: string, rate: number, dt: number, make: () => void) {
     let n = Math.min(40, (this.owed.get(key) ?? 0) + rate * dt);
     for (; n >= 1; n--) make();
@@ -848,6 +863,7 @@ export class Stage {
     M.lamp.emissiveIntensity = 0.05 + this.lamp * 1.1 + q * 4 + (q > 1 ? rand(3) : 0);
     this.gun.traverse((o) => { if (o.userData.spin) o.rotation.z += dt * (1 + this.lit * 9 + q * 30); });
     this.ceremony(real);
+    this.fumes(real);
     this.skins(dt, real, q);
     if (!this.update) this.charging(q, real);
     if (this.pop) {

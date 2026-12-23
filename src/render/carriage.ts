@@ -2,7 +2,7 @@
 // 九款炮架共用骨架，換底盤、炮塔、炮管護套和開合方式。座標以炮管中心為原點，炮口朝 +X，正面朝 +Z。
 import * as T from 'three';
 import type { Slot } from '../sim/parts';
-import { M, box, cyl, torus } from './kit';
+import { M, box, cable, cyl, torus } from './kit';
 import { S } from './paint';
 import { Kit, bake, bolt, flip, hoop, mirror, plate, range, rods, skin, type Shell, type V3 } from './shell';
 
@@ -15,6 +15,8 @@ export interface Rig {
   /** 底盤頭尾和半闊 */
   front: number; rear: number; half: number;
   bays: { zone: Slot; x0: number; x1: number }[];
+  /** 炮尾後面的電源拖車 */
+  trailer: { x0: number; x1: number; half: number; bed: number } | null;
   /** 甲板上的冷卻組佔用範圍 */
   cooling: { x0: number; x1: number } | null;
   stands: { zone: Slot; x: number; z: number }[];
@@ -285,6 +287,18 @@ function ammo({ k, ground }: Ctx, s: Rig['stands'][number]) {
     ...mirror(w / 2 - 0.1).flatMap((x) => mirror(0.26).flatMap((z) => [box([0.05, 0.3, 0.05], S.trim, [s.x + x, y - 0.24, s.z + z]), cyl(0.09, 0.05, M.rubber, [s.x + x, ground + 0.09, s.z + z], 'z', 0.09, 10)])));
 }
 
+/** 電源拖車：平板、矮圍欄、車輪和拖桿，漆成同色 */
+function wagon({ k, ground, rear }: Ctx, { x0, x1, half, bed }: NonNullable<Rig['trailer']>) {
+  k.zone = 'power';
+  const w = x1 - x0, m = (x0 + x1) / 2, axles = Math.max(2, Math.round(w / 1.1));
+  k.add(box([w, 0.06, 2 * half], S.trim, [m, bed - 0.03, 0]), ...mirror(half - 0.02).map((z) => plate(w + 0.04, 0.16, 0.05, S.main, [m, bed - 0.05, z], 0.03)), ...[x0, x1].map((x) => box([0.05, 0.16, 2 * half - 0.06], S.main, [x, bed - 0.05, 0])), box([w * 0.7, 0.03, 0.02], S.second, [m, bed - 0.05, half + 0.01]));
+  for (const i of range(axles)) for (const z of mirror(half - 0.14)) { const x = x0 + 0.26 + ((w - 0.52) * i) / (axles - 1); k.add(cyl(0.15, 0.12, M.rubber, [x, ground + 0.15, z], 'z', 0.15, 14), cyl(0.07, 0.14, S.second, [x, ground + 0.15, z], 'z', 0.07, 8)); }
+  // 後面和尾端有圍欄，正面留空
+  k.add(...[0.2, 0.38].map((q) => cyl(0.014, w, S.iron, [m, bed + q, -half + 0.03], 'x', 0.014, 6)), ...range(axles + 1).map((i) => cyl(0.018, 0.42, S.iron, [x0 + 0.03 + ((w - 0.06) * i) / axles, bed + 0.21, -half + 0.03], 'y', 0.018, 6)));
+  for (const s of [1, -1]) k.add(cable([[x1, bed - 0.06, s * half * 0.6], [rear - 0.42, ground + 0.32, 0]], S.iron, 0.028));
+  k.add(cable([[rear - 0.42, ground + 0.32, 0], [rear + 0.05, ground + 0.32, 0]], S.iron, 0.035));
+}
+
 export function buildShell(id: string, rig: Rig): Shell {
   const k = new Kit(), c: Ctx = { ...rig, k, ...dims(rig.tier) };
   // 充電次序：底盤、炮塔，然後沿炮管去到炮口
@@ -294,6 +308,7 @@ export function buildShell(id: string, rig: Rig): Shell {
   if (!k.moving.some((m) => m.breech)) for (const m of k.moving) m.breech = m.zone === 'rail' && m.at < 0.36 && !m.clamp;
   if (rig.cooling) coolingRack(c, rig.cooling);
   for (const s of rig.stands) ammo(c, s);
+  if (rig.trailer) wagon(c, rig.trailer);
   const group = new T.Group();
   for (const [slot, items] of k.fixed) { const g = new T.Group(); g.userData.slot = slot; g.add(...bake(items)); group.add(g); }
   group.add(...k.live);
