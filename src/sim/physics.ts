@@ -181,6 +181,8 @@ export function penetration(slug: { length: number; density: number; hardness: n
 
 export interface HitResult {
   depth: number; total: number; fraction: number; cleared: boolean;
+  /** 能穿到目標厚度的幾多倍；射穿之後的餘力都計 */
+  margin: number;
   impactVelocity: number; exitVelocity: number;
   shieldRatio: number | null;
 }
@@ -200,7 +202,7 @@ export function hitTarget(b: Build, gun: GunResult, target: Target, offset = 0.4
 
   if (target.shield) {
     shieldRatio = (0.5 * gun.slugMass * v * v) / (Math.PI * (b.slug.diameter / 2) ** 2) / target.shield;
-    if (shieldRatio < 1) return { depth: 0, total, fraction: shieldRatio * 0.3, cleared: false, impactVelocity: v, exitVelocity: 0, shieldRatio };
+    if (shieldRatio < 1) return { depth: 0, total, fraction: shieldRatio * 0.3, margin: shieldRatio * 0.3, cleared: false, impactVelocity: v, exitVelocity: 0, shieldRatio };
     budget -= 1 / shieldRatio;
   }
   // 每過一層磨走約 0.6 個直徑的彈尖
@@ -217,7 +219,7 @@ export function hitTarget(b: Build, gun: GunResult, target: Target, offset = 0.4
   const cleared = depth >= total - 1e-9, progress = depth / total;
   return {
     depth, total, cleared, shieldRatio, impactVelocity: v,
-    fraction: target.shield ? 0.3 + 0.7 * progress : progress,
+    fraction: target.shield ? 0.3 + 0.7 * progress : progress, margin: cleared ? 1 / (1 - Math.max(0, budget)) : progress,
     exitVelocity: cleared ? v * Math.sqrt(Math.max(0, budget)) : 0,
   };
 }

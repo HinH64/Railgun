@@ -20,7 +20,7 @@ const bySlot = Object.fromEntries(SLOTS.map((s) => [s.id, PARTS.filter((p) => p.
 const OPTIONAL: Slot[] = ['shaper', 'armature', 'frame', 'cooling'];
 const COUNTED = SLOTS.filter((x) => countable(x.id)).map((x) => x.id);
 
-function mutate(b: Build, rnd: () => number, budget: number): Build {
+export function mutate(b: Build, rnd: () => number, budget: number): Build {
   let n: Build = { ...b, slug: { ...b.slug } };
   for (let k = 1 + Math.floor(rnd() * 3); k > 0; k--) {
     const r = rnd(), slot = SLOTS[Math.floor(rnd() * SLOTS.length)].id;

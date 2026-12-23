@@ -1,13 +1,15 @@
 import * as audio from './audio';
 import { Stage } from './render/stage';
-import { addBlock, addOne, askOf, asksOf, bailout, buy, load, marksOf, newGame, planBuy, removeOne, repair, repairCost, resale, sell, setSlug, shoot, targetOf, unitResale, type GameState, type Shot } from './sim/game';
+import { addBlock, addOne, askOf, asksOf, bailout, buy, knownOf, load, marksOf, newGame, planBuy, removeOne, repair, repairCost, resale, sell, setSlug, shoot, targetOf, unitResale, type GameState, type Shot } from './sim/game';
 import { PART, PARTS, SLOT, SLOTS, baysTotal, baysUsed, countOf, countable, idOf, mixable, priceOf, qtyOf, statsOf, tierOf, unitsOf, weightOf, type Part, type Slot } from './sim/parts';
-import { bankOf, bottleneck, chargeRate, fireGun, hitTarget, impactSpeed, shapeTip, supplyOf, unitFault, type GunResult } from './sim/physics';
+import { bankOf, bottleneck, chargeRate, fireGun, impactSpeed, shapeTip, supplyOf, unitFault, type GunResult } from './sim/physics';
 import { HEADLINE, STATS, kg, si, sig, type StatInfo } from './sim/statinfo';
 import { targetFor, type Ask } from './sim/requests';
+import { FULL_DATA, estimate, forecast, type Estimate } from './sim/estimate';
+import { RULES, type Wish } from './sim/wish';
 import { COLORS, PATTERNS, type Livery } from './sim/livery';
 import { STOCK } from './render/paint';
-import { MATERIALS, label, piecesThrough, totalMm } from './sim/targets';
+import { MATERIALS, label, piecesThrough } from './sim/targets';
 
 const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
 const KEY = 'railgun.save.v1';
@@ -26,6 +28,13 @@ const money = (n: number) => '$' + Math.round(n).toLocaleString('en-US');
 /** 觀看次數：過萬用「萬」 */
 const count = (n: number) => (n < 1e4 ? `${Math.round(n).toLocaleString('en-US')} 次` : n < 1e8 ? `${sig(n / 1e4)} 萬次` : `${sig(n / 1e8)} 億次`);
 const mm = (n: number) => (n < 1 ? n.toFixed(2) : n < 100 ? n.toFixed(1) : Math.round(n).toString());
+
+/** 一段範圍，兩邊用同一個單位；差不多就只寫一個 */
+const span = (lo: number, hi: number, unit: string) => {
+  const [k, p] = unit !== 'J' ? [1, ''] : hi >= 1e6 ? [1e6, 'M'] : hi >= 1e3 ? [1e3, 'k'] : [1, ''], [a, b] = [lo / k, hi / k].map((n) => sig(n, n < 10 && unit !== '%' ? 1 : 2));
+  return `${a === b ? a : `${a}–${b}`}${unit === '%' ? '' : ' '}${p}${unit}`;
+};
+const demand = (w: Wish) => { const r = RULES[w.kind]; return `${r.label}${r.sign > 0 ? '高過' : '低過'} ${r.unit === 'J' ? si(w.limit, 'J') : `${w.limit}${r.unit === '%' ? '' : ' '}${r.unit}`}`; };
 
 // ---------- 小型 DOM 工具：只用 textContent ----------
 type Kid = Node | string | null | false;
@@ -94,13 +103,17 @@ for (const [button, panel] of [['job', 'asks'], ['menu', 'tools']]) {
 $('done').addEventListener('click', () => openShop(false));
 
 // ---------- 畫面 ----------
-const simulate = (build = state.build, health = state.health) => fireGun(build, { health, heat: state.heat });
+const simulate = (build = state.build, health = state.health, charge = 1) => fireGun(build, { health, heat: state.heat, charge });
+/** 充電中就按現時電量計，未充就當滿電 */
+const charged = () => q || 1;
 
 function render() {
   const gun = simulate();
   $('money').textContent = money(state.money);
   renderTargets();
-  renderGauges(gun);
+  $('hint').classList.toggle('must', !gun);
+  $('hint').textContent = bottleneck(state.build, gun, state.health);
+  renderGauges();
   renderShop(gun);
   $('views').textContent = state.views ? `${count(state.views)}觀看` : '';
   $('ritual').classList.toggle('off', !gun || busy);
@@ -117,43 +130,64 @@ const avatar = (a: Ask) => el('i', { className: 'avatar', css: { '--c': AVATAR[[
 function renderTargets() {
   const all = asksOf(state), now = askOf(state), part = (a: Ask) => (a.key === 'encore' ? 0 : state.best[a.key] ?? 0);
   const deal = (a: Ask) => el('span', { className: 'deal' }, el('span', {}, label(targetFor(a))), el('span', {}, money(a.bounty)));
-  const bar = (a: Ask) => part(a) > 0 && el('i', { className: 'bar', css: { '--p': `${part(a) * 100}%` } });
+  const bar = (a: Ask) => part(a) > 0 && !a.redo && el('i', { className: 'bar', css: { '--p': `${part(a) * 100}%` } });
   const job = $('job');
-  job.replaceChildren(...[avatar(now), el('q', {}, now.text), deal(now), all.length > 1 && el('em', {}, `留言 ${all.length}`), bar(now)].filter((x): x is HTMLElement => !!x));
+  job.replaceChildren(...[avatar(now), el('q', {}, now.redo ? now.wish!.text : now.text), deal(now), all.length > 1 && el('em', {}, `留言 ${all.length}`), bar(now)].filter((x): x is HTMLElement => !!x));
   job.setAttribute('aria-label', `正在拍：${label(targetFor(now))}，片酬 ${money(now.bounty)}。查看全部 ${all.length} 則留言`);
   $('asks').replaceChildren(...all.map((a) => {
     const b = el('button', { title: targetFor(a).tip, onclick: () => { if (busy) return; commit({ ...state, pick: a.key }); fold('job', 'asks', false); $('job').focus({ preventScroll: true }); } },
-      avatar(a), el('span', { className: 'who' }, el('b', {}, a.from), a.key === 'encore' && el('em', {}, '加場')), el('q', {}, a.text), deal(a), bar(a));
+      avatar(a), el('span', { className: 'who' }, el('b', {}, a.from), a.key === 'encore' && el('em', {}, '加場'), !!a.redo && el('em', {}, '補拍')), el('q', {}, a.redo ? a.wish!.text : a.wish ? `${a.text}　${a.wish.text}` : a.text), deal(a), !!a.wish && el('span', { className: 'extra' }, el('span', {}, `加料：${demand(a.wish)}`), el('span', {}, `+${money(a.wish.bonus)}`)), bar(a));
     b.setAttribute('aria-pressed', String(a.key === now.key));
-    b.setAttribute('aria-label', `${a.from}：${a.text} ${label(targetFor(a))}，片酬 ${money(a.bounty)}，最佳進度 ${Math.floor(part(a) * 100)}%`);
+    b.setAttribute('aria-label', `${a.from}：${a.text} ${label(targetFor(a))}，片酬 ${money(a.bounty)}${a.wish ? `，加料：${demand(a.wish)}，加 ${money(a.wish.bonus)}` : ''}，最佳進度 ${Math.floor(part(a) * 100)}%`);
     return b;
   }));
 }
 
-/** 目前設計對目標的預計成效 */
-function reach(gun: GunResult, build = state.build) {
-  const t = targetOf(state), h = hitTarget(build, gun, t);
-  return h.shieldRatio !== null && h.shieldRatio < 1
-    ? { label: '障壁強度', value: `${(h.shieldRatio * 100).toPrecision(2)}%`, unit: '', part: h.shieldRatio, score: h.fraction }
-    : { label: '滿電穿深', value: mm(h.depth), unit: `/ ${mm(h.total)} mm`, part: h.depth / h.total, score: h.fraction };
+/** 目前設計對目標的估計；同一支炮只計一次 */
+const seen = new WeakMap<GunResult, ReturnType<typeof look>>();
+function look(build: typeof state.build, health: number, charge: number) {
+  const e = estimate(build, targetOf(state), knownOf(state), { health, heat: state.heat, charge })!, h = e.best.hit;
+  if (h.shieldRatio !== null && h.shieldRatio < 1) return { e, name: '障壁強度', value: `${(h.shieldRatio * 100).toPrecision(2)}%`, unit: '', from: h.shieldRatio, to: h.shieldRatio, score: h.fraction };
+  // 只是估計，不寫多餘的小數
+  const dp = e.hi * h.total < 1 ? 2 : e.hi * h.total < 10 ? 1 : 0, [a, b] = [e.lo, e.hi].map((m) => (m * h.total).toFixed(dp));
+  return { e, name: '估計穿深', value: a === b ? a : `${a}–${b}`, unit: `/ ${Number(h.total.toFixed(2))} mm`, from: e.lo, to: e.hi, score: e.lo + e.hi };
 }
+function reach(gun: GunResult, build = state.build, health = state.health, charge = 1) {
+  let r = seen.get(gun);
+  if (!r) seen.set(gun, r = look(build, health, charge));
+  return r;
+}
+const TONE = { sure: '', maybe: 'warn', short: 'bad' };
 
-function renderGauges(gun: GunResult | null) {
-  $('hint').classList.toggle('must', !gun);
-  $('hint').textContent = bottleneck(state.build, gun, state.health);
-  const gauge = (label: string, value: string, unit: string, p: number, tone = '') => {
-    const g = pair(label, el('span', {}, value, ' ', el('small', {}, unit)), tone);
-    g.append(el('i', { css: { '--p': `${p * 100}%` } }));
+function renderGauges() {
+  const gun = simulate(state.build, state.health, charged()), full = q ? '現時' : '滿電';
+  const gauge = (label: Kid, value: string, unit: string, p: number, tone = '', to = p) => {
+    const g = el('div', { className: tone }, el('dt', {}, label), el('dd', {}, el('span', {}, value, ' ', el('small', {}, unit))));
+    g.append(el('i', { css: { '--p': `${p * 100}%`, '--q': `${to * 100}%` } }));
     return g;
   };
-  if (!gun) { $('gauges').replaceChildren(...['滿電初速', '滿電穿深', '電流／受力', '軌道狀態'].map((l) => gauge(l, '–', '', 0))); return; }
-  const r = reach(gun), load = Math.max(gun.currentLoad, gun.forceLoad);
+  if (!gun) { $('gauges').replaceChildren(...['滿電初速', '估計穿深', '電流／受力', '軌道狀態'].map((l) => gauge(l, '–', '', 0))); $('wish').hidden = true; return; }
+  const r = reach(gun, state.build, state.health, charged()), load = Math.max(gun.currentLoad, gun.forceLoad), data = knownOf(state);
+  const dots = el('span', { className: 'data', title: `試射資料 ${data} / ${FULL_DATA}，越多越準` }, '●'.repeat(data) + '○'.repeat(FULL_DATA - data));
+  dots.setAttribute('role', 'img');
+  dots.setAttribute('aria-label', `試射資料 ${data} / ${FULL_DATA}`);
   $('gauges').replaceChildren(
-    gauge('滿電初速', sig(gun.velocity), 'm/s', Math.log10(gun.velocity + 1) / 3.7),
-    gauge(r.label, r.value, r.unit, r.part, r.part < 1 ? 'warn' : ''),
+    gauge(`${full}初速`, sig(gun.velocity), 'm/s', Math.log10(gun.velocity + 1) / 3.7),
+    gauge(el('span', {}, r.name, ' ', dots), r.value, r.unit, r.from, 'depth ' + TONE[r.e.verdict], r.to),
     gauge(gun.currentLoad >= gun.forceLoad ? '電流負荷' : '受力負荷', `${Math.round(load * 100)}`, '%', load, 'load ' + (load > 1.05 ? 'bad' : load > 0.85 ? 'warn' : '')),
     gauge('軌道狀態', `${Math.round(state.health * 100)}%`, `每炮 −${(gun.wear * 100).toFixed(1)}`, state.health, state.health < 0.25 ? 'bad' : state.health < 0.5 ? 'warn' : ''),
   );
+  renderWish(r.e);
+}
+/** 額外要求：一行講清條件、獎金和估計 */
+function renderWish(e: Estimate) {
+  const w = askOf(state).wish, p = $('wish');
+  p.hidden = !w;
+  if (!w) return;
+  const f = forecast(w, e), through = e.verdict !== 'short';
+  p.className = TONE[f.verdict];
+  p.replaceChildren(el('b', {}, `加料 +${money(w.bonus)}`), el('span', {}, demand(w)),
+    el('span', {}, through ? `估計 ${span(f.lo, f.hi, RULES[w.kind].unit)}` : '要先射得穿'));
 }
 
 function renderShop(gun: GunResult | null) {
@@ -249,7 +283,7 @@ function workshop() {
   const m = statsOf(state.build, 'projectile')!, note = el('p', {});
   const paint = () => {
     const g = simulate();
-    renderGauges(g);
+    renderGauges();
     note.textContent = g ? `重 ${kg(g.slugMass)}，受力是折斷上限的 ${Math.round(g.slugLoad * 100)}%${g.slugLoad > 1 ? '，會斷' : ''}` : '';
     note.className = g && g.slugLoad > 1 ? 'down' : '';
   };
@@ -322,10 +356,10 @@ function effect(part: Part, gun: GunResult | null): Kid {
   if (!('build' in p)) return null;
   const g = simulate(p.build, part.slot === 'rail' ? 1 : state.health);
   if (!g) return null;
-  const a = reach(gun), b = reach(g, p.build);
+  const a = reach(gun), b = reach(g, p.build, part.slot === 'rail' ? 1 : state.health);
   const arrow = (x: number, y: number, better = y > x) => (Math.abs(y - x) < Math.abs(x) * 0.005 ? '' : better ? 'up' : 'down');
   return el('p', {}, mixable(part.slot) ? '加一件：初速 ' : '初速 ', el('b', { className: arrow(gun.velocity, g.velocity) }, sig(g.velocity)), '，',
-    b.label === '障壁強度' ? '障壁 ' : '穿深 ', el('b', { className: arrow(a.score, b.score) }, b.value), '，損耗 ',
+    b.name === '障壁強度' ? '障壁 ' : '穿深 ', el('b', { className: arrow(a.score, b.score) }, b.value), '，損耗 ',
     el('b', { className: arrow(gun.wear, g.wear, g.wear < gun.wear) }, `${(g.wear * 100).toFixed(1)}%`));
 }
 
@@ -366,11 +400,12 @@ function openSummary() {
   });
   const bodyNodes: Node[] = [];
   if (gun) {
-    const h = hitTarget(b, gun, t), r = reach(gun);
+    const r = reach(gun), wish = askOf(state).wish, f = wish && forecast(wish, r.e);
     const worn = priceOf(b, 'rail') * 0.4 * gun.wear, risk = unitsOf(b, 'cap').reduce((a, u) => a + u.part.price * 0.3 * unitFault(u.stats.fault, 1) * u.n, 0);
     bodyNodes.push(el('h3', {}, '性能'), el('table', {}, el('tbody', {},
       line('初速', `${sig(gun.velocity)} m/s`), line(`到靶速度（${t.distance} m）`, `${sig(impactSpeed(b, gun, t))} m/s`),
-      line(r.label, `${r.value} ${r.unit}`, `目標：${label(t)}，共 ${mm(totalMm(t))} mm`, h.cleared ? 'up' : ''), line('炮口動能', si(gun.kinetic, 'J')),
+      line(r.name, `${r.value} ${r.unit}`, `目標：${label(t)}。試射資料 ${knownOf(state)} / ${FULL_DATA}，射多幾炮就更準；電源越穩、炮架越準，範圍越窄`, r.e.verdict === 'sure' ? 'up' : r.e.verdict === 'short' ? 'down' : ''),
+      ...(wish && f ? [line(`加料：${demand(wish)}`, r.e.verdict === 'short' ? '要先射得穿' : `估計 ${span(f.lo, f.hi, RULES[wish.kind].unit)}`, RULES[wish.kind].tip, f.verdict === 'sure' ? 'up' : f.verdict === 'short' ? 'down' : '')] : []), line('炮口動能', si(gun.kinetic, 'J')),
       line('每炮充電', si(gun.energy, 'J')), line('效率', `${(gun.efficiency * 100).toFixed(1)}%`, '電能變成動能的比例'),
       line('發熱', `${(gun.heatRise * 100).toFixed(1)}%`, '每炮用去的軌道耐熱量'), line('穩定度', `${sig(supplyOf(b).stability * 100)}%`, '電源最差時仍有的能量'),
       line('每炮成本', money(gun.fee + worn + risk), `電費 ${money(gun.fee)}，軌道磨損約 ${money(worn)}，故障風險約 ${money(risk)}`))));
@@ -457,7 +492,7 @@ function startCharge() {
   limit = cap.overcharge;
   // 越大的炮充得越久，但不會悶
   const seconds = 0.9 + clamp01(Math.log10(gun.energy / 5e3) / 3) * 1.3;
-  let last = performance.now();
+  let last = performance.now(), told = last;
   const tick = (now: number) => {
     if (!holding) return;
     // 首格的 now 可能早於 last；慢機掉格時每格最多計 0.1 秒
@@ -475,11 +510,13 @@ function startCharge() {
       audio.trip();
       toast('跳掣！充電過頭，要重新合閘');
       advance(STEP.power);
+      renderGauges();
       return;
     }
     stage.charge = q;
     audio.charge(q);
     paintDial();
+    if (now - told > 90) { told = now; renderGauges(); }
     raf = requestAnimationFrame(tick);
   };
   raf = requestAnimationFrame(tick);
@@ -492,6 +529,7 @@ function release() {
   if (!holding) return;
   stopHold();
   paintDial();
+  renderGauges();
   if (q < 0.12) { toast('按住耐一點，充夠電才放手'); return; }
   if (step === STEP.charge) {
     if (stage.rank < 2) { stage.arm(); audio.arm(1); }
@@ -536,7 +574,7 @@ function launch(next: GameState, shot: Shot) {
 }
 
 function finish(shot: Shot) {
-  const { hit, gun, pay, target, fee, fault, blown, net, fresh } = shot;
+  const { hit, gun, pay, target, fee, fault, blown, net, fresh, ask, wish, learned } = shot;
   const box = $('result');
   const bounced = hit.shieldRatio !== null && hit.shieldRatio < 1, through = piecesThrough(target, hit.depth);
   $('depth').hidden = true;
@@ -548,13 +586,19 @@ function finish(shot: Shot) {
       : `初速 ${sig(gun.velocity)} m/s，還差 ${mm(hit.total - hit.depth)} mm 才全部射穿。`;
   if (!hit.cleared && !bounced) box.querySelector('.why')!.textContent += (state.health > 0.25 && shapeTip(shot.build, target, { charge: shot.charge, health: state.health })) || bottleneck(shot.build, gun, state.health);
   if (fault) box.querySelector('.why')!.textContent += '有一組「' + blown + '」爆了，今炮少了電。';
+  if (wish && hit.cleared && !wish.ok) {
+    const w = ask.wish!, { unit, label: what, tip } = RULES[w.kind];
+    box.querySelector('.why')!.textContent += `加料未做到：${what}是 ${span(wish.value, wish.value, unit)}，要${RULES[w.kind].sign > 0 ? '高過' : '低過'} ${span(w.limit, w.limit, unit)}。${tip}。${ask.redo ? '' : '可以在留言補拍。'}`;
+  }
   box.querySelector('dl')!.replaceChildren(...([
     pair('影片觀看', count(shot.views)),
-    pay.clear > 0 && pair('完成留言', money(pay.clear)),
+    pay.clear > 0 && pair(ask.redo ? '重複的片，廣告費' : '完成留言', money(pay.clear)),
+    pay.wish > 0 && pair(`加料做到：${demand(ask.wish!)}`, `+${money(pay.wish)}`, 'up'),
     pay.clear === 0 && pair(pay.fresh > 0 ? '有進步，廣告費' : '重複的片，廣告費', money(pay.total - pay.style)),
     pay.style > 0 && pair('炮夠型，多人看', `+${money(pay.style)}`),
     fee > 0 && pair('電費', `−${money(fee)}`),
     fault > 0 && pair('更換電容', `−${money(fault)}`),
+    learned !== null && pair('試射資料', `${learned} / ${FULL_DATA}，估計更準`),
     pair('淨收入', net < 0 ? `−${money(-net)}` : money(net)),
   ] as (Node | false)[]).filter((x): x is Node => !!x));
   const reply = $('reply');

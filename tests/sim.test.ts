@@ -244,7 +244,7 @@ describe('留言', () => {
 
 describe('發射與存檔', () => {
   it('射穿收全數，射不穿只有部分，重複更少', () => {
-    const t = target('can'), hit = { depth: 0.2, total: 0.2, fraction: 1, cleared: true, impactVelocity: 1, exitVelocity: 1, shieldRatio: null };
+    const t = target('can'), hit = { depth: 0.2, total: 0.2, fraction: 1, margin: 1, cleared: true, impactVelocity: 1, exitVelocity: 1, shieldRatio: null };
     expect(payout(t, hit, 0).total).toBe(t.bounty);
     const half = { ...hit, fraction: 0.5, cleared: false }, first = payout(t, half, 0).total;
     expect(first).toBeLessThan(t.bounty * 0.5);

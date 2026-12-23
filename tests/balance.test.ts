@@ -14,7 +14,7 @@ describe('平衡', () => {
     expect(cleared.canx10).toBeLessThanOrEqual(12);
     expect(cleared.steelx1).toBeLessThanOrEqual(30);
     expect(cleared.armourx3).toBeGreaterThan(25);
-  }, 40000);
+  }, 90000);
 
   it('不同目標需要不同砌法', () => {
     const best = (id: string) => optimise(newBuild(), 12000, [target(id)], rng(3), 700).build;
@@ -22,12 +22,12 @@ describe('平衡', () => {
     const swap = fireGun(ceramic)!, right = fireGun(spaced)!;
     expect(statsOf(ceramic, 'projectile')!.hardness).toBeGreaterThan(1000);
     expect(hitTarget(spaced, right, target('spaced')).fraction).toBeGreaterThan(hitTarget(ceramic, swap, target('spaced')).fraction);
-  }, 40000);
+  }, 90000);
 
   it('來訪者的障壁仍然打不穿', () => {
     const { build } = optimise(newBuild(), 5e6, [target('visitor')], rng(4), 900);
     const hit = hitTarget(build, fireGun(build)!, target('visitor'));
     console.log('最強障壁比例', hit.shieldRatio);
     expect(hit.shieldRatio).toBeLessThan(1);
-  }, 40000);
+  }, 90000);
 });

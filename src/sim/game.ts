@@ -1,7 +1,9 @@
 import { COIN, PART, SLOTS, baysTotal, baysUsed, countOf, countable, fitSlug, idOf, mixable, priceOf, qtyOf, statsOf, unitsOf, withCount, withOnly, type Build, type Items, type Part, type Slot, type Slug } from './parts';
 import { bankOf, canFire, coolDown, fireGun, hitTarget, supplyOf, unitFault, type GunResult, type HitResult } from './physics';
-import { ASKS, VISITOR, askAt, drawEncore, isKey, showVisitor, targetFor, upcoming, type Ask } from './requests';
+import { ASKS, VISITOR, askAt, drawEncore, isKey, redos, showVisitor, targetFor, upcoming, type Ask } from './requests';
 import { KINDS, type Target } from './targets';
+import { FULL_DATA } from './estimate';
+import { granted, measure } from './wish';
 import { readLivery, stock, type Livery } from './livery';
 
 export interface GameState {
@@ -11,6 +13,8 @@ export interface GameState {
   health: number;               // 軌道健康 0..1
   heat: number;                 // 軌道殘熱
   best: Record<string, number>; // 每則留言的最佳進度 0..1
+  wishes: Record<string, number>; // 已做到的額外要求
+  known: Record<string, number>; // 每種目標試射過幾多炮（最多 3）
   pick: string;                 // 正在做的留言
   encore: Ask | null;           // 加場留言
   views: number;                // 累計觀看次數
@@ -29,11 +33,13 @@ const build = (cap: Record<string, number>, rail: Record<string, number>): Build
 export const bareBuild = () => build({}, {});
 /** 開局送一支最低級的炮，身上沒有錢 */
 export const newBuild = () => build({ salvage: 1 }, { strip: 1 });
-export const newGame = (): GameState => ({ version: 4, money: 0, build: newBuild(), health: 1, heat: 0, best: {}, pick: ASKS[0].key, encore: null, views: 0, shots: 0, livery: stock() });
+export const newGame = (): GameState => ({ version: 4, money: 0, build: newBuild(), health: 1, heat: 0, best: {}, wishes: {}, known: {}, pick: ASKS[0].key, encore: null, views: 0, shots: 0, livery: stock() });
 
 /** 目前可以接的留言 */
-export const asksOf = (s: GameState): Ask[] => [...upcoming(s.best), ...(s.encore ? [s.encore] : []), ...(showVisitor(s.best) ? [VISITOR] : [])];
+export const asksOf = (s: GameState): Ask[] => [...upcoming(s.best), ...redos(s.best, s.wishes), ...(s.encore ? [s.encore] : []), ...(showVisitor(s.best) ? [VISITOR] : [])];
 export const askOf = (s: GameState): Ask => { const all = asksOf(s); return all.find((a) => a.key === s.pick) ?? all[0]; };
+/** 對目前目標有幾多試射資料 */
+export const knownOf = (s: GameState) => s.known[askOf(s).kind] ?? 0;
 export const targetOf = (s: GameState): Target => targetFor(askOf(s));
 
 export const repairCost = (s: GameState) => Math.ceil(priceOf(s.build, 'rail') * REPAIR_RATE * (1 - s.health));
@@ -131,13 +137,13 @@ export const setSlug = (s: GameState, slug: Slug): GameState => ({ ...s, build: 
 export const worth = (t: Target, fraction: number) => fraction ** t.curve;
 
 /** 射得穿收全數；射不穿的片照樣有人看，新進度多一點，重複只有少量 */
-export function payout(target: Target, hit: HitResult, best: number, style = 0) {
+export function payout(target: Target, hit: HitResult, best: number, style = 0, wish = 0) {
   const looks = (n: number) => Math.round(n * style); // 炮夠型，多人看
-  if (hit.cleared) return { clear: target.bounty, fresh: 0, repeat: 0, style: looks(target.bounty), total: target.bounty + looks(target.bounty) };
+  if (hit.cleared) return { clear: target.bounty, fresh: 0, repeat: 0, wish, style: looks(target.bounty), total: target.bounty + wish + looks(target.bounty) };
   const now = worth(target, hit.fraction), old = worth(target, Math.min(best, hit.fraction));
   const fresh = Math.round((now - old) * target.bounty * 0.4), repeat = Math.round(old * target.bounty * 0.1);
   const base = Math.max(8, fresh + repeat);
-  return { clear: 0, fresh, repeat, style: looks(base), total: base + looks(base) };
+  return { clear: 0, fresh, repeat, wish: 0, style: looks(base), total: base + looks(base) };
 }
 const VIEWS = 38; // 每 $1 廣告費大約要幾多觀看
 
@@ -145,6 +151,11 @@ export interface Shot {
   gun: GunResult; hit: HitResult; target: Target; pay: ReturnType<typeof payout>; before: number; build: Build;
   fee: number; fault: number; net: number; charge: number;
   views: number;
+  ask: Ask;
+  /** 額外要求：今炮的數值和做到沒有 */
+  wish: { value: number; ok: boolean } | null;
+  /** 今炮之後有幾多試射資料；已經齊就是 null */
+  learned: number | null;
   /** 完成後新出現的留言 */
   fresh: Ask | null;
   /** 爆了的電容名稱 */
@@ -166,19 +177,21 @@ export function shoot(s: GameState, charge: number, rnd: () => number): { state:
   const gun = fireGun(b, { charge, health: s.health, heat: s.heat, energyFactor: jitter * (blown ? Math.max(0.6, 1 - blown.stats.energy / bankOf(b).stored) : 1) })!;
   const ask = askOf(s), target = targetFor(ask), extra = ask.key === 'encore', before = extra ? 0 : s.best[ask.key] ?? 0;
   const hit = hitTarget(b, gun, target, rnd() ** 1.5);
-  const pay = payout(target, hit, before, statsOf(b, 'frame')!.style);
+  const wish = ask.wish ? { value: measure(ask.wish.kind, gun, hit), ok: granted(ask.wish, gun, hit) } : null;
+  const pay = payout(target, hit, before, statsOf(b, 'frame')!.style, wish?.ok ? ask.wish!.bonus : 0);
+  const seen = s.known[ask.kind] ?? 0, known = { ...s.known, [ask.kind]: Math.min(FULL_DATA, seen + 1) };
   const purse = s.money + pay.total;
   // 開支不會令錢變負數
   const fee = Math.min(gun.fee, purse), fault = blown ? Math.min(Math.ceil(blown.part.price * FAULT_RATE), purse - fee) : 0;
   const views = Math.round(pay.total * VIEWS * (0.8 + 0.4 * rnd()));
   const best = extra ? s.best : { ...s.best, [ask.key]: Math.max(before, hit.fraction) };
   const next: GameState = {
-    ...s, money: purse - fee - fault, health: Math.max(0, s.health - gun.wear), heat: Math.min(3, coolDown(b, s.heat + gun.heatRise)), shots: s.shots + 1, best, views: s.views + views,
+    ...s, money: purse - fee - fault, health: Math.max(0, s.health - gun.wear), heat: Math.min(3, coolDown(b, s.heat + gun.heatRise)), shots: s.shots + 1, best, known, wishes: wish?.ok ? { ...s.wishes, [ask.key]: 1 } : s.wishes, views: s.views + views,
     encore: hit.cleared && (extra || !s.encore) ? drawEncore(best, rnd) : s.encore,
   };
-  const known = asksOf(s).map((a) => a.key), fresh = hit.cleared ? asksOf(next).find((a) => !known.includes(a.key) || (extra && a.key === 'encore')) ?? null : null;
-  if (hit.cleared && !extra) next.pick = upcoming(best)[0].key;
-  return { shot: { gun, hit, target, pay, before, build: structuredClone(b), fee, fault, charge, blown: blown?.part.name ?? null, net: pay.total - fee - fault, views, fresh }, state: next };
+  const open = asksOf(s).map((a) => a.key), fresh = hit.cleared ? asksOf(next).find((a) => !a.redo && !open.includes(a.key) || (extra && a.key === 'encore')) ?? null : null;
+  if (hit.cleared && !extra && !(ask.redo && !wish?.ok)) next.pick = upcoming(best)[0].key;
+  return { shot: { ask, wish, learned: seen < FULL_DATA ? seen + 1 : null, gun, hit, target, pay, before, build: structuredClone(b), fee, fault, charge, blown: blown?.part.name ?? null, net: pay.total - fee - fault, views, fresh }, state: next };
 }
 
 /** 砌不出能開的炮又不夠錢時，補到起步資金，避免卡死 */
@@ -221,6 +234,13 @@ export function load(raw: string | null): Loaded {
       return { state: { ...fresh, money: Math.max(0, Math.round(num(s.money, 0)) + value), best, pick: upcoming(best)[0].key, shots: num(s.shots, 0) }, note: '零件系統已更新：舊零件全數原價折現，請重新砌炮' };
     }
     if (![2, 3, 4].includes(s.version)) return { state: fresh, note: null };
+    // 舊存檔沒有試射資料：射穿過的當作齊
+    const known: Record<string, number> = {}, wishes: Record<string, number> = {};
+    for (const a of ASKS) {
+      if ((best[a.key] ?? 0) >= 1) known[a.kind] = FULL_DATA;
+      if (s.wishes?.[a.key]) wishes[a.key] = 1;
+    }
+    for (const id of Object.keys(KINDS)) if (s.known?.[id] !== undefined) known[id] = clamp(Math.round(num(s.known[id], 0)), 0, FULL_DATA);
     const build = bareBuild();
     // 第二版每個部件只有一款：parts + qty，直接轉成 items
     const items: Items = s.version >= 3 ? s.build?.items : Object.fromEntries(SLOTS.map(({ id }) => [id, s.build?.parts?.[id] ? { [s.build.parts[id]]: s.build.qty?.[id] } : {}]));
@@ -232,7 +252,7 @@ export function load(raw: string | null): Loaded {
     build.slug = fitSlug(idOf(build, 'projectile')!, { length: num(s.build?.slug?.length, 0.05), diameter: num(s.build?.slug?.diameter, 0.01) });
     return {
       state: {
-        ...fresh, build, best, money: Math.max(0, num(s.money, 0)), health: clamp(num(s.health, 1), 0, 1), heat: clamp(num(s.heat, 0), 0, 3),
+        ...fresh, build, best, known, wishes, money: Math.max(0, num(s.money, 0)), health: clamp(num(s.health, 1), 0, 1), heat: clamp(num(s.heat, 0), 0, 3),
         pick: isKey(s.pick) ? s.pick : upcoming(best)[0].key, encore: readAsk(s.encore), views: Math.max(0, num(s.views, 0)), shots: num(s.shots, 0), livery: readLivery(s.livery),
       }, note: s.version === 4 ? null : '目標改為觀眾留言，你的炮和錢都保留',
     };

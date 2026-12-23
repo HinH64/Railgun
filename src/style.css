@@ -49,7 +49,7 @@ h1 { font-size: 24px; font-weight: 900; line-height: 1.1; margin-right: auto; }
 #asks button { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 10px; align-items: center; text-align: left; padding: 9px 10px 11px; border-radius: 10px; overflow: hidden; }
 #asks button:hover { background: #f3e2c4; }
 #asks button[aria-pressed='true'] { background: var(--deep); color: var(--cream); }
-#asks .avatar { grid-row: 1 / 4; align-self: start; margin-top: 2px; width: 30px; height: 30px; }
+#asks .avatar { grid-row: 1 / 5; align-self: start; margin-top: 2px; width: 30px; height: 30px; }
 #asks .who, #asks q, #asks .deal { grid-column: 2; }
 .who { display: flex; align-items: center; gap: 7px; font-size: 14px; opacity: .8; }
 .who b { font-weight: 500; }
@@ -85,8 +85,22 @@ h1 { font-size: 24px; font-weight: 900; line-height: 1.1; margin-right: auto; }
 #gauges small { font-size: 14px; color: var(--soft); font-weight: 600; }
 #gauges i { display: block; height: 4px; margin-top: 2px; border-radius: 3px; background: #0b2629; overflow: hidden; }
 #gauges i::before { content: ''; display: block; height: 100%; width: min(100%, var(--p)); background: var(--good); }
-#gauges .warn i::before { background: var(--copper); }
-#gauges .bad i::before { background: var(--red); }
+#gauges .depth i::before { width: 100%; background: linear-gradient(90deg, var(--tone) min(100%, var(--p)), color-mix(in srgb, var(--tone) 45%, #0b2629) 0 min(100%, var(--q)), transparent 0); --tone: var(--good); }
+#gauges .depth.warn i::before { --tone: var(--copper); }
+#gauges .depth.bad i::before { --tone: var(--red); }
+#gauges .data { font-size: 9px; letter-spacing: 1px; color: var(--copper); vertical-align: 1px; }
+#wish { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; padding-left: 10px; border-left: 3px solid var(--good); font-size: 15px; }
+#wish[hidden] { display: none; }
+#wish b { color: var(--copper); }
+#wish span:last-child { color: var(--good); font-weight: 700; }
+#wish.warn { border-color: var(--copper); }
+#wish.warn span:last-child { color: #ffc27d; }
+#wish.bad { border-color: var(--red); }
+#wish.bad span:last-child { color: #ff9d87; }
+#asks .extra { grid-column: 2; display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+#asks .extra span:last-child { font: 700 16px/1.3 var(--num); }
+#gauges .warn:not(.depth) i::before { background: var(--copper); }
+#gauges .bad:not(.depth) i::before { background: var(--red); }
 #gauges .bad dd { color: #ff9d87; }
 
 /* 操作台：推桿、電閘、電壓錶、保險蓋。--p 是動作完成度 0..1 */
@@ -267,7 +281,7 @@ dialog::backdrop { background: #0b2629b0; }
   #console { padding: 8px 10px; gap: 8px; }
   #gauges { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
   #gauges .load:not(.bad) { display: none; }
-  #gauges:has(.load.bad) { grid-auto-flow: row; grid-template-columns: 1fr 1.35fr .9fr .8fr; }
+  #gauges:has(.load.bad) { grid-auto-flow: row; grid-template-columns: 1fr 1.7fr .9fr .75fr; }
   #gauges:has(.load.bad) > :last-child small { display: none; }
   #slots { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   #slots button { min-height: 48px; }
