@@ -28,7 +28,7 @@ export const SLOTS: { id: Slot; name: string; job: string; required: boolean; un
   { id: 'rail', name: '軌道', job: '逐節駁長，每個接口都有電阻。', required: true, unit: '節' },
   { id: 'armature', name: '電樞', job: '導電推彈，太快或電流太大會起弧。', required: false, unit: null },
   { id: 'projectile', name: '彈芯', job: '揀材料，再調長度和直徑。', required: true, unit: null },
-  { id: 'frame', name: '炮架', job: '連全炮外殼：決定外形、掛位和頂到幾大後座力。', required: false, unit: null },
+  { id: 'frame', name: '炮架', job: '連底盤和炮塔：決定外形、掛位和頂到幾大後座力。', required: false, unit: null },
   { id: 'cooling', name: '冷卻', job: '每部只覆蓋幾節軌道，可混用。', required: false, unit: '部' },
 ];
 export const SLOT = Object.fromEntries(SLOTS.map((s) => [s.id, s])) as Record<Slot, (typeof SLOTS)[number]>;
@@ -153,19 +153,19 @@ add('projectile', 3, material, [
 
 const frame = ([maxForce, load, damping, accuracy, bays, style, vent]: number[]): Stats['frame'] => ({ maxForce, load, damping, accuracy, bays, style, vent });
 add('frame', 1, frame, [
-  ['trestle', '木架', 50, '木板箱外殼，一開炮木板就彈開。', [5e3, 90, 0.2, 0.9, 7, 0.03, 0.1]],
-  ['bench2', '鐵檯架', 95, '鐵皮罩外殼。準確，掛位最多，但焗熱。', [4e3, 140, 0.1, 0.93, 9, 0.06, -0.1]],
-  ['sandbag', '沙包座', 70, '鐵籠加盾板，通風。吸震一流，準繩一般。', [8e3, 260, 0.5, 0.84, 6, 0.05, 0.2]],
+  ['trestle', '木架', 50, '大木輪炮車，一開炮木板就彈開。', [5e3, 90, 0.2, 0.9, 7, 0.03, 0.1]],
+  ['bench2', '鐵檯架', 95, '膠輪野戰炮，斜鐵皮炮盾。準確，掛位最多，但焗熱。', [4e3, 140, 0.1, 0.93, 9, 0.06, -0.1]],
+  ['sandbag', '沙包座', 70, '低身炮盾加沙包，通風。吸震一流，準繩一般。', [8e3, 260, 0.5, 0.84, 6, 0.05, 0.2]],
 ]);
 add('frame', 2, frame, [
-  ['welded', '焊接鋼架', 800, '工字鐵外骨架，充電時夾臂逐個鎖緊。', [140e3, 1300, 0.2, 0.93, 11, 0.08, 0.3]],
-  ['truck', '貨車底盤', 1100, '散熱百葉車身，最涼。掛位多，但會搖。', [90e3, 2400, 0.35, 0.87, 15, 0.12, 0.5]],
-  ['pile', '鋼樁座', 1300, '厚鋼板向兩邊滑開。準而硬淨，掛位少。', [280e3, 1700, 0.3, 0.97, 9, 0.14, -0.1]],
+  ['welded', '焊接鋼架', 800, '試驗炮床，炮管外露，充電時夾臂逐個鎖緊。', [140e3, 1300, 0.2, 0.93, 11, 0.08, 0.3]],
+  ['truck', '貨車底盤', 1100, '圓筒拖車炮，百葉側門，最涼。掛位多，但會搖。', [90e3, 2400, 0.35, 0.87, 15, 0.12, 0.5]],
+  ['pile', '鋼樁座', 1300, '四腳外撐加角形炮塔。準而硬淨，掛位少。', [280e3, 1700, 0.3, 0.97, 9, 0.14, -0.1]],
 ]);
 add('frame', 3, frame, [
-  ['plinth', '混凝土炮座', 20000, '重裝甲由炮尾一路揭到炮口，密封焗熱。', [1.8e6, 16000, 0.5, 0.97, 16, 0.18, -0.2]],
-  ['dock', '船塢炮台', 27000, '艦炮塔罩，開炮前塔頂升起。', [1.3e6, 30000, 0.4, 0.93, 22, 0.25, 0]],
-  ['hydraulic', '液壓減震座', 32000, '碳纖整流罩像鱗片張開，最型。', [3.6e6, 14000, 0.8, 0.98, 14, 0.3, 0.2]],
+  ['plinth', '混凝土炮座', 20000, '要塞炮塔，厚甲像翼一樣揭起，密封焗熱。', [1.8e6, 16000, 0.5, 0.97, 16, 0.18, -0.2]],
+  ['dock', '船塢炮台', 27000, '斜面艦炮塔，充電時側甲向後滑開。', [1.3e6, 30000, 0.4, 0.93, 22, 0.25, 0]],
+  ['hydraulic', '液壓減震座', 32000, '碳纖流線炮，護套像鱗片張開，最型。', [3.6e6, 14000, 0.8, 0.98, 14, 0.3, 0.2]],
 ]);
 
 const cooling = ([factor, rate, coverage, drain, weight]: number[]): Stats['cooling'] => ({ factor, rate, coverage, drain, weight });

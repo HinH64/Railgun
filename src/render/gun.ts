@@ -1,11 +1,15 @@
-// 每個部件 × 每一級的 3D 外觀。炮口朝 +X，炮尾在 x=0，炮管中心高度 AXIS。
+// 每個部件 × 每一級的 3D 外觀。炮口朝 +X，炮尾在 x=0。
+// 支炮用自己的座標砌（炮管高 Y），成支再縮到 SCALE 倍，令炮管中心剛好在 AXIS，對正目標。
 import * as T from 'three';
 import { PART, idOf, qtyOf, tierOf, unitsOf, type Build, type Slot, type Slug, type Stats } from '../sim/parts';
 import { M, box, cable, cyl, group, torus } from './kit';
-import { buildShell } from './shell';
-import { buildBody, type Bay } from './body';
+import { buildShell, type Rig } from './carriage';
+import { bake, skin } from './shell';
 
+/** 場景裡炮管中心的高度，彈道和目標都用它 */
 export const AXIS = 1.15;
+export const SCALE = 0.66;
+const Y = AXIS / SCALE;
 const range = (n: number) => Array.from({ length: n }, (_, i) => i);
 
 /** 由頭到尾平均分佈，間距約 gap */
@@ -13,6 +17,37 @@ const spread = (len: number, gap: number, min: number) => {
   const n = Math.max(min, Math.round((len - 0.4) / gap) + 1);
   return range(n).map((i) => 0.2 + (i * (len - 0.4)) / (n - 1));
 };
+
+interface Look { body: T.Material; clamp: T.Material; strip: T.Material; gap: number; collar: number; plugs: number }
+/** h、d 是半高半闊；plugs 是炮尾法蘭接多少條電纜 */
+function barrel(len: number, h: number, d: number, o: Look) {
+  const c = h * 0.3, end = len - 0.16, half = (s: number): [number, number][] => {
+    const p: [number, number][] = [[h * 0.2, d], [h - c, d], [h, d - c], [h, -d + c], [h - c, -d], [h * 0.2, -d]];
+    return s > 0 ? p : p.map(([y, z]) => [-y, -z]);
+  };
+  const xs = spread(end, o.gap, 3);
+  const g = group(...bake([
+    ...[1, -1].map((s) => skin(half(s), h * 0.42, 0, end, o.body)),
+    // 絕緣條退入少少；導軌在炮口露出
+    box([end - 0.1, h * 0.4, 2 * d - 0.05], M.black, [end / 2, 0, 0]),
+    ...[1, -1].map((s) => box([len - 0.06, 0.05, d * 0.9], M.rail, [len / 2, s * h * 0.26, 0])),
+    ...xs.slice(1).flatMap((x, i) => { const a = xs[i] + 0.07, w = x - 0.07 - a; return i % 4 === 3 ? [] : [1, -1].map((s) => box([w, h * 0.2, 0.03], o.strip, [a + w / 2, 0, s * (d - 0.015)])); }),
+    // 夾板和兩排大螺絲
+    ...xs.map((x) => box([0.1, 2 * h + 0.05, 2 * d + 0.05], o.clamp, [x, 0, 0])),
+    ...xs.flatMap((x) => [1, -1].flatMap((s) => [cyl(0.032, 0.08, M.steel, [x, h + 0.05, s * d * 0.55], 'y', 0.032, 6), cyl(0.028, 0.05, M.steel, [x, s * h * 0.6, d + 0.04], 'z', 0.028, 6)])),
+    // 炮口：端板加圓環
+    box([0.12, 2 * h + 0.1, 2 * d + 0.1], o.clamp, [end - 0.02, 0, 0]),
+    cyl(o.collar, 0.3, M.steel, [len - 0.08, 0, 0], 'x', o.collar, 20), cyl(o.collar + 0.035, 0.09, o.strip, [len - 0.02, 0, 0], 'x', o.collar + 0.035, 20), cyl(o.collar * 0.6, 0.02, M.black, [len + 0.075, 0, 0], 'x', o.collar * 0.6, 16),
+    // 炮尾：圓法蘭和電纜插座
+    cyl(h + 0.16, 0.13, M.steel, [-0.06, 0, 0], 'x', h + 0.16, 24), cyl(h * 0.75, 0.34, o.clamp, [-0.24, 0, 0], 'x', h * 0.6, 12), box([0.2, h * 0.9, h * 0.9], M.red, [-0.48, 0, 0]),
+    ...plugs(h, o.plugs).map(([y, z]) => cyl(0.05, 0.12, M.copper, [-0.17, y, z], 'x', 0.05, 8)),
+  ]));
+  g.position.y = Y;
+  return group(g);
+}
+/** 法蘭上插座的位置 */
+const plugs = (h: number, n: number): [number, number][] => range(n).map((i) => { const a = ((i + 0.5) / n) * Math.PI * 2; return [Math.sin(a) * (h + 0.07), Math.cos(a) * (h + 0.07)]; });
+const BORE = [0.25, 0.25, 0.31, 0.43];
 
 const models: Record<Slot, ((len: number) => T.Group)[]> = {
   power: [
@@ -94,29 +129,11 @@ const models: Record<Slot, ((len: number) => T.Group)[]> = {
       box([0.6, 0.5, 0.03], M.teal, [0, 0.6, 0.77]), box([0.4, 0.08, 0.03], M.lamp, [0, 0.98, 0.77]),
     ),
   ],
+  // 真炮的炮管是一條用螺絲夾緊的方柱：兩條導軌藏在裡面，兩側露出絕緣條，炮口有圓環
   rail: [
-    (len) => group(
-      ...[-1, 1].map((s) => box([len, 0.07, 0.2], M.rail, [len / 2, AXIS + s * 0.15, 0])),
-      ...spread(len, 0.75, 2).flatMap((x) => {
-        return [box([0.14, 0.62, 0.1], M.wood, [x, AXIS, -0.16]), ...[-1, 1].map((s) => box([0.16, 0.1, 0.36], M.wood, [x, AXIS + s * 0.25, 0]))];
-      }),
-    ),
-    (len) => group(
-      ...[-1, 1].map((s) => box([len, 0.1, 0.3], M.rail, [len / 2, AXIS + s * 0.17, 0])),
-      ...[-1, 1].map((s) => box([len, 0.14, 0.5], M.steel, [len / 2, AXIS + s * 0.3, 0])),
-      ...spread(len, 0.55, 2).flatMap((x) => {
-        return [box([0.13, 0.9, 0.14], M.dark, [x, AXIS, -0.25]), ...[-1, 1].map((s) => cyl(0.05, 0.08, M.copper, [x, AXIS + s * 0.41, 0.12]))];
-      }),
-      box([0.12, 0.86, 0.62], M.red, [0, AXIS, 0]),
-    ),
-    (len) => group(
-      ...[-1, 1].map((s) => box([len, 0.13, 0.36], M.rail, [len / 2, AXIS + s * 0.2, 0])),
-      ...[-1, 1].map((s) => box([len, 0.24, 0.8], M.dark, [len / 2, AXIS + s * 0.4, 0])),
-      box([len, 0.6, 0.14], M.dark, [len / 2, AXIS, -0.33]),
-      ...spread(len, 0.62, 2).map((x) => box([0.14, 1.24, 0.94], M.teal, [x, AXIS, -0.02])),
-      ...[-1, 1].map((s) => cyl(0.05, len, M.ice, [len / 2, AXIS + s * 0.58, 0.28], 'x')),
-      box([0.3, 1.36, 1.06], M.red, [0, AXIS, 0]), box([0.2, 1.3, 1], M.steel, [len, AXIS, 0]),
-    ),
+    (len) => barrel(len, 0.25, 0.17, { body: M.wood, clamp: M.steel, strip: M.lamp, gap: 0.42, collar: 0.13, plugs: 4 }),
+    (len) => barrel(len, 0.31, 0.25, { body: M.tungsten, clamp: M.dark, strip: M.lamp, gap: 0.3, collar: 0.19, plugs: 8 }),
+    (len) => barrel(len, 0.43, 0.34, { body: M.dark, clamp: M.teal, strip: M.lamp, gap: 0.36, collar: 0.25, plugs: 12 }),
   ],
   armature: [
     () => group(box([0.34, 0.26, 0.26], M.steel, [0, 0.86, 0])),
@@ -125,30 +142,14 @@ const models: Record<Slot, ((len: number) => T.Group)[]> = {
       ...[-1, 1].map((s) => box([0.4, 0.1, 0.4], M.copper, [-0.4, 0.94 + s * 0.18, 0]))),
   ],
   projectile: [], // 由 slugMesh 按尺寸生成
-  frame: [
-    (len) => group(...spread(len, 1.4, 2).flatMap((x) => [
-      ...[-1, 1].map((s) => { const m = box([0.12, 0.95, 0.12], M.wood, [x, 0.42, s * 0.24]); m.rotation.x = -s * 0.28; return m; }),
-      box([0.14, 0.12, 0.62], M.wood, [x, 0.82, 0]),
-    ]), box([len, 0.1, 0.12], M.woodDark, [len / 2, 0.36, 0])),
-    (len) => group(...[-1, 1].map((s) => box([len + 0.3, 0.14, 0.16], M.red, [len / 2, 0.08, s * 0.42])),
-      ...spread(len, 1, 2).flatMap((x) => {
-        return [box([0.12, 0.62, 0.12], M.red, [x, 0.4, 0.3]), box([0.12, 0.62, 0.12], M.red, [x, 0.4, -0.3]), box([0.16, 0.1, 0.9], M.red, [x, 0.72, 0])];
-      }),
-      ...spread(len, 1, 2).slice(1).map((x, i, all) => { const m = box([0.95, 0.07, 0.07], M.red, [x - (len - 0.4) / all.length / 2, 0.4, 0.3]); m.rotation.z = i % 2 ? 0.5 : -0.5; return m; })),
-    (len) => group(box([len + 0.7, 0.3, 1.7], M.concreteDark, [len / 2, 0.15, 0]),
-      ...spread(len, 1.6, 2).map((x) => box([0.7, 0.5, 1], M.concrete, [x, 0.4, 0])),
-      box([0.5, 1.7, 1.5], M.concrete, [-0.38, 0.85, 0]),
-      ...spread(len, 0.9, 2).map((x) => cyl(0.07, 0.12, M.steel, [x, 0.34, 0.68]))),
-  ],
+  frame: [], // 整個炮身在 carriage.ts
   cooling: [
     () => { const f = fan(0.42); f.position.set(0, 1.1, 0.25);
       return group(cyl(0.26, 0.06, M.teal, [0, 0.03, 0.2]), cyl(0.04, 1, M.steel, [0, 0.55, 0.2]), f); },
     () => { const f = fan(0.38); f.position.set(0, 0.95, 0.3);
-      return group(box([1.1, 1, 0.3], M.teal, [0, 0.95, 0]), box([1.2, 0.3, 0.6], M.dark, [0, 0.25, 0]), f,
-        ...[-0.4, 0.4].map((x) => cable([[x, 1.45, 0], [x, 1.7, 0.4], [x * 0.7, 1.6, 1.1], [x * 0.7, AXIS + 0.35, 1.45]], M.ice, 0.05))); },
+      return group(box([1.1, 1, 0.3], M.teal, [0, 0.95, 0]), box([1.2, 0.3, 0.6], M.dark, [0, 0.25, 0]), f); },
     () => group(...[-0.45, 0.45].flatMap((x) => [
       cyl(0.36, 1.5, M.cream, [x, 0.95, 0]), cyl(0.36, 0.2, M.cream, [x, 1.8, 0], 'y', 0.12), cyl(0.37, 0.12, M.teal, [x, 1.3, 0]), cyl(0.4, 0.16, M.dark, [x, 0.12, 0]),
-      cable([[x, 1.9, 0], [x, 2.3, 0.4], [x * 1.4, 2.2, 1.2], [x * 1.4, AXIS + 0.55, 1.5]], M.ice, 0.06),
     ])),
   ],
 };
@@ -186,7 +187,7 @@ const GHOST: Record<Slot, [number, number, number]> = {
 
 function ghost(slot: Slot) {
   const [w, h, d] = GHOST[slot];
-  const y = slot === 'rail' ? AXIS : slot === 'armature' ? 0.9 : h / 2;
+  const y = slot === 'rail' ? Y : slot === 'armature' ? 0.9 : h / 2;
   const x = slot === 'rail' || slot === 'frame' ? w / 2 : 0;
   const m = new T.Mesh(new T.BoxGeometry(w, h, d), M.ghost);
   m.position.set(x, y, 0);
@@ -199,26 +200,31 @@ function ghost(slot: Slot) {
 /** id 為 null 代表未安裝的虛影 */
 type Spot = [x: number, z: number, id: string | null];
 interface Grid { w: number; d: number; per: number }
-const CAP_GRID: Grid[] = [{ w: 1, d: 1, per: 1 }, { w: 1.12, d: 1.02, per: 3 }, { w: 1.36, d: 1.1, per: 3 }, { w: 1.72, d: 2.12, per: 2 }];
-const POWER_GRID: Grid[] = [{ w: 1, d: 1, per: 1 }, { w: 1.25, d: 1.6, per: 2 }, { w: 1.55, d: 1.15, per: 3 }, { w: 1.7, d: 1.85, per: 2 }];
-const COOL_STEP = [1, 1.05, 1.4, 1.95];
-const SECTION = [0.9, 0.95, 1.1, 1.3];
+/** 真炮的電源組又低又扁：各部件縮到放得入底盤 */
+const SIZE: Record<'cap' | 'power' | 'shaper' | 'cooling', number[]> = { cap: [0.7, 0.72, 0.44, 0.36], power: [0.8, 1, 0.46, 0.37], shaper: [0.8, 0.66, 0.58, 0.52], cooling: [0.6, 0.56, 0.5, 0.44] };
+const CAP_GRID: Grid[] = [{ w: 0.8, d: 0.8, per: 1 }, { w: 0.8, d: 0.74, per: 2 }, { w: 0.62, d: 0.5, per: 3 }, { w: 0.64, d: 0.78, per: 2 }];
+const POWER_GRID: Grid[] = [{ w: 0.9, d: 0.9, per: 1 }, { w: 1.2, d: 1.6, per: 2 }, { w: 0.76, d: 0.52, per: 3 }, { w: 0.66, d: 0.72, per: 2 }];
+const COOL_STEP = [0.7, 0.62, 0.68, 0.86];
+const SECTION = [0.9, 1.05, 1.25, 1.5];
 const STD_LENGTH = [1, 0.3, 1, 1.5];
+/** 底盤半闊、甲板高度、炮塔尾 */
+const HALF = 0.9, DECK = 1, HOUSE = -1.7;
 
-export interface Layout { muzzle: number; left: number; right: number; back: number; front: number; cap: Spot[]; power: Spot[]; cooling: Spot[] }
+export interface Layout { muzzle: number; left: number; right: number; back: number; front: number; cap: Spot[]; power: Spot[]; cooling: Spot[]; armature: [number, number]; projectile: [number, number] }
+interface Plan extends Layout { deck: boolean; nose: number; tail: number }
 
-/** 畫面上的炮管長度：節數多時稍為壓縮，免得走出工作台 */
+/** 場景裡的炮管長度：節數多時稍為壓縮，免得走出工作台 */
 export function railLength(b: Build) {
   const t = tierOf(b, 'rail');
   if (!t) return 1.8;
   const each = (PART[idOf(b, 'rail')!].stats as Stats['rail']).length / STD_LENGTH[t];
-  return Math.max(1.3, 0.45 + SECTION[t] * each ** 0.6 * qtyOf(b, 'rail') ** 0.88);
+  return Math.max(1.9, 0.75 + SECTION[t] * each ** 0.6 * qtyOf(b, 'rail') ** 0.88);
 }
 
 /** 由右至左逐款排成一列列；高級的靠近炮管 */
-function columns(b: Build, slot: 'cap' | 'power', grids: Grid[], right: number): { at: Spot[]; left: number } {
-  const at: Spot[] = [], units = unitsOf(b, slot).map((u) => ({ id: u.part.id as string | null, tier: u.part.tier as number, n: u.n }));
-  for (const { id, tier, n } of units.length ? units : [{ id: null, tier: 0, n: 1 }]) {
+function columns(units: { id: string | null; tier: number; n: number }[], grids: Grid[], right: number): { at: Spot[]; left: number } {
+  const at: Spot[] = [];
+  for (const { id, tier, n } of units) {
     const { w, d, per } = grids[tier], cols = Math.ceil(n / per);
     for (let c = 0; c < cols; c++) {
       const rows = Math.min(per, n - c * per);
@@ -228,63 +234,50 @@ function columns(b: Build, slot: 'cap' | 'power', grids: Grid[], right: number):
   }
   return { at, left: right };
 }
+const stock = (b: Build, slot: 'cap' | 'power') => {
+  const u = unitsOf(b, slot).map((q) => ({ id: q.part.id as string | null, tier: q.part.tier as number, n: q.n }));
+  return u.length ? u : [{ id: null, tier: 0, n: 1 }];
+};
 
-/** 冷卻沿炮管背後排開，一行排滿就排後一行 */
-function coolingRows(b: Build, muzzle: number): Spot[] {
+/** 由炮管下面開始向後排：電容、電源在底盤內，冷卻在炮塔後的甲板上；家用插座在牆上，不上車 */
+function plan(b: Build): Plan {
+  const muzzle = railLength(b) / SCALE, deck = !!idOf(b, 'frame'), nose = Math.min(1.9, Math.max(1.05, muzzle * 0.3));
+  const cap = columns(stock(b, 'cap'), CAP_GRID, deck ? nose - 0.12 : -0.75), source = stock(b, 'power');
+  const power = columns(source.filter((u) => u.tier !== 1), POWER_GRID, cap.left - 0.06);
   const units: (string | null)[] = unitsOf(b, 'cooling').flatMap((u) => Array(u.n).fill(u.part.id));
   if (!units.length) units.push(null);
-  const rows: { id: string | null; w: number }[][] = [[]];
-  let used = 0;
-  for (const id of units) {
-    const w = COOL_STEP[id ? PART[id].tier : 0];
-    if (used && used + w > muzzle - 0.2) { rows.push([]); used = 0; }
-    rows[rows.length - 1].push({ id, w });
-    used += w;
+  // 冷卻兩部一排
+  let x = deck ? HOUSE : muzzle * 0.3;
+  const cooling: Spot[] = [];
+  for (let i = 0; i < units.length; i += 2) {
+    const pair = units.slice(i, i + 2), w = Math.max(...pair.map((id) => COOL_STEP[id ? PART[id].tier : 0]));
+    pair.forEach((id, j) => cooling.push(deck ? [x - w / 2, pair.length > 1 ? 0.4 - j * 0.8 : 0, id] : [x + w / 2, -1.1 - j * 0.7, id]));
+    x += deck ? -w : w;
   }
-  return rows.flatMap((row, line) => {
-    let x = muzzle / 2 - row.reduce((a, u) => a + u.w, 0) / 2;
-    return row.map(({ id, w }): Spot => { x += w; return [x - w / 2, -1.6 - line * 1.05, id]; });
-  });
+  const tail = Math.min(power.left - 0.12, deck && units[0] ? x - 0.08 : 0, -1.65);
+  const wall = columns(source.filter((u) => u.tier === 1), POWER_GRID, tail - 0.35);
+  const at = [...power.at, ...wall.at], depth = Math.max(...at.map((q) => Math.abs(q[1]))), rack = Math.max(nose + 1.15, muzzle * 0.44);
+  return { muzzle, deck, nose, tail, left: Math.min(tail - 0.5, wall.left), right: muzzle, cap: cap.at, power: at, cooling, armature: [rack, 1.35], projectile: [rack + 1.05, 1.35], back: Math.max(2.3, depth + 1.2), front: Math.max(2.5, depth + 1.2) };
 }
-
+/** 給場景用：換成場景的單位 */
 export function layout(b: Build): Layout {
-  const muzzle = railLength(b);
-  const cap = columns(b, 'cap', CAP_GRID, tierOf(b, 'shaper') === 3 ? -1.75 : -1.6);
-  const power = columns(b, 'power', POWER_GRID, cap.left - 0.25);
-  const cooling = coolingRows(b, muzzle);
-  const zs = [...cap.at, ...power.at].map((p) => Math.abs(p[1]));
-  return {
-    muzzle, left: power.left, right: muzzle, cap: cap.at, power: power.at, cooling,
-    back: Math.max(2.6, ...cooling.map((c) => -c[1] + 0.8), ...zs.map((z) => z + 1.1)), front: Math.max(2.5, ...zs.map((z) => z + 1.1)),
-  };
+  const p = plan(b), k = (v: number) => v * SCALE, spot = ([x, z, id]: Spot): Spot => [k(x), k(z), id], xz = ([x, z]: [number, number]): [number, number] => [k(x), k(z)];
+  return { muzzle: k(p.muzzle), left: k(p.left), right: k(p.right), back: k(p.back), front: k(p.front), cap: p.cap.map(spot), power: p.power.map(spot), cooling: p.cooling.map(spot), armature: xz(p.armature), projectile: xz(p.projectile) };
 }
 
-/** 每個艙體要包住的範圍：同款的一組電容或電源一個艙 */
-function baysOf(b: Build, at: Layout): Bay[] {
-  const out: Bay[] = [], rail = tierOf(b, 'rail');
-  const banks = (zone: 'cap' | 'power', spots: Spot[], grids: Grid[], half: number[], height: number[]) => {
-    for (const id of new Set(spots.map((q) => q[2]))) {
-      const tier = id ? PART[id].tier : 0;
-      if (!id || (zone === 'power' && tier < 2)) continue; // 牆上的插座不是炮的一部分
-      const mine = spots.filter((q) => q[2] === id), xs = [...new Set(mine.map((q) => q[0]))].sort((x, y) => x - y), w = grids[tier].w;
-      out.push({ zone, x0: xs[0] - w / 2, x1: xs[xs.length - 1] + w / 2, cells: xs.length, z: 0, half: Math.max(...mine.map((q) => Math.abs(q[1]))) + half[tier], height: height[tier] });
-    }
-  };
-  banks('power', at.power, POWER_GRID, [0, 0, 0.56, 0.94], [0, 0, 1.78, 2.2]);
-  banks('cap', at.cap, CAP_GRID, [0, 0.54, 0.58, 1.1], [0, 1.25, 1.95, 2.5]);
-  // 電源艙伸長少少，貼住電容艙
-  const plant = out.filter((q) => q.zone === 'power').sort((x, y) => y.x1 - x.x1)[0];
-  if (plant) plant.x1 += 0.25;
-  // 電容和炮管之間：整形器和主電纜
-  const s = tierOf(b, 'shaper'), right = Math.max(...at.cap.map((q) => q[0] + CAP_GRID[q[2] ? PART[q[2]].tier : 0].w / 2));
-  out.push({ zone: 'shaper', x0: right, x1: -0.2, cells: 1, z: 0, half: Math.max([0.42, 0.42, 0.5, 0.86][s], [0.42, 0.42, 0.55, 0.8][rail]), height: Math.max([0, 1.3, 1.65, 1.85][s], [1.55, 1.55, 1.8, 2][rail]) });
-  // 冷卻逐行一個艙，向炮管那面留空走喉管
-  for (const z of new Set(at.cooling.filter((q) => q[2]).map((q) => q[1]))) {
-    const row = at.cooling.filter((q) => q[1] === z), w = (q: Spot) => COOL_STEP[PART[q[2]!].tier] / 2, tier = Math.max(...row.map((q) => PART[q[2]!].tier));
-    out.push({ zone: 'cooling', x0: Math.min(...row.map((q) => q[0] - w(q))), x1: Math.max(...row.map((q) => q[0] + w(q))), cells: Math.max(1, Math.round(row.reduce((a, q) => a + 2 * w(q), 0) / 1.3)), z, half: 0.48, height: [0, 1.62, 1.75, 2.38][tier] });
+/** 炮身要遷就的尺寸：同款的一組電容或電源一段側門 */
+function rigOf(b: Build, at: Plan): Rig {
+  const bays: Rig['bays'] = [];
+  for (const [zone, spots, grids] of [['power', at.power, POWER_GRID], ['cap', at.cap, CAP_GRID]] as const) for (const id of new Set(spots.map((q) => q[2]))) {
+    const tier = id ? PART[id].tier : 0;
+    if (!id || (zone === 'power' && tier === 1)) continue;
+    const xs = spots.filter((q) => q[2] === id).map((q) => q[0]), w = grids[tier].w;
+    bays.push({ zone, x0: Math.min(...xs) - w / 2, x1: Math.max(...xs) + w / 2 });
   }
-  for (const [zone, x] of [['armature', 0.35], ['projectile', 1.75]] as const) out.push({ zone, x0: x - 0.42, x1: x + 0.42, cells: 1, z: 1.75, half: 0.32, height: 0.66 });
-  return out;
+  const cool = at.cooling.filter((q) => q[2]), step = (q: Spot) => COOL_STEP[PART[q[2]!].tier] / 2;
+  return { len: at.muzzle, tier: tierOf(b, 'rail'), ground: -Y, deck: DECK - Y, front: at.nose, rear: at.tail, half: HALF, bays,
+    cooling: cool.length ? { x0: Math.min(...cool.map((q) => q[0] - step(q))), x1: Math.max(...cool.map((q) => q[0] + step(q))) } : null,
+    stands: [{ zone: 'armature', x: at.armature[0], z: at.armature[1] }, { zone: 'projectile', x: at.projectile[0], z: at.projectile[1] }] };
 }
 
 /** 同級不同款用不同色，一眼分得出 */
@@ -300,55 +293,61 @@ function paint(g: T.Object3D, variant: number) {
 /** 只有這串字變了才需要重砌該部件 */
 export function slotKey(b: Build, slot: Slot): string {
   const own = unitsOf(b, slot).map((u) => `${u.part.id}×${u.n}`).join();
-  if (slot === 'projectile') return own + b.slug.length + '/' + b.slug.diameter;
-  // 外殼包住全炮，任何一件搬位都要重砌
-  if (slot === 'frame') { const at = layout(b); return own ? [own, at.muzzle, tierOf(b, 'rail'), tierOf(b, 'shaper'), ...at.cap, ...at.power, ...at.cooling].join() : own + at.muzzle; }
-  if (slot === 'cooling') return own + railLength(b);
-  if (slot === 'power') return own + layout(b).power[0][0];
-  if (slot === 'cap') return own + tierOf(b, 'shaper');
+  if (slot === 'projectile') return own + b.slug.length + '/' + b.slug.diameter + '/' + plan(b).projectile;
+  // 任何一件搬位都要重砌
+  const at = plan(b);
+  if (slot === 'frame') return own + JSON.stringify(own ? rigOf(b, at) : at.muzzle);
+  if (slot === 'cooling' || slot === 'power' || slot === 'cap' || slot === 'armature') return own + at.deck + at[slot].join();
+  if (slot === 'shaper') return own + at.deck;
   return own;
 }
 
 export function buildSlot(slot: Slot, build: Build): T.Group {
-  const single = idOf(build, slot), tier = tierOf(build, slot), at = layout(build), len = at.muzzle, g = new T.Group();
+  const single = idOf(build, slot), tier = tierOf(build, slot), at = plan(build), len = at.muzzle, g = new T.Group();
   const spots: Spot[] = slot === 'cap' ? at.cap : slot === 'power' ? at.power : slot === 'cooling' ? at.cooling
-    : slot === 'shaper' ? [[-1.05, 0, single]] : slot === 'armature' ? [[0.35, 1.75, single]] : slot === 'projectile' ? [[1.75, 1.75, single]] : [[0, 0, single]];
-  for (const [x, z, id] of spots) {
+    : slot === 'shaper' ? [[at.deck ? -0.88 : -0.75, 0, single]] : slot === 'armature' || slot === 'projectile' ? [[...at[slot], single]] : [[0, 0, single]];
+  // 有炮身時：整形器和冷卻在甲板上，電容和電源離地少少
+  const lift = !at.deck ? 0 : slot === 'shaper' || slot === 'cooling' ? DECK : slot === 'cap' || slot === 'power' ? 0.13 : 0;
+  for (const [x, z, id] of slot === 'frame' && single ? [] : spots) {
+    const t = id ? PART[id].tier : 0, socket = slot === 'power' && t === 1;
     let one: T.Object3D;
     if (slot === 'projectile') { one = slugMesh(id!, build.slug); one.position.y = 0.72 + (id === 'coin' ? 0.17 : slugSize(id!, build.slug).r); one = group(one); }
-    else if (slot === 'frame' && !tier && qtyOf(build, 'rail')) {
+    else if (slot === 'frame' && qtyOf(build, 'rail')) {
       // 沒有炮架：用磚頭墊住
-      one = group(...spread(len, 2.2, 2).flatMap((bx) => range(5).map((i) => box([0.42, 0.14, 0.26], M.brick, [bx + (i % 2 ? 0.03 : -0.02), 0.07 + i * 0.15, 0]))));
-    } else one = id ? paint(models[slot][PART[id].tier - 1](len), PART[id].variant) : ghost(slot);
-    one.position.x += x;
-    one.position.z += z;
+      one = group(...[0.35, Math.max(1.1, len * 0.62)].flatMap((bx) => [...range(9).flatMap((i) => (i % 2 ? [box([0.26, 0.14, 0.46], M.brick, [bx - 0.14, 0.07 + i * 0.15, 0]), box([0.26, 0.14, 0.46], M.brick, [bx + 0.14, 0.07 + i * 0.15, 0])] : [box([0.54, 0.14, 0.22], M.brick, [bx, 0.07 + i * 0.15, 0.12]), box([0.54, 0.14, 0.22], M.brick, [bx + 0.02, 0.07 + i * 0.15, -0.12])])), box([0.5, 0.1, 0.5], M.wood, [bx, Y - BORE[tierOf(build, 'rail')] - 0.06, 0])]));
+    } else one = id ? paint(models[slot][t - 1](len), PART[id].variant) : ghost(slot);
+    if (slot === 'cap' || slot === 'power' || slot === 'shaper' || slot === 'cooling') one.scale.setScalar(SIZE[slot][t]);
+    one.position.set(x, one.position.y + (socket ? 0 : lift), z);
     g.add(one);
   }
   // 每節軌道的接口
-  const sections = qtyOf(build, 'rail');
-  if (slot === 'rail' && tier) for (let i = 1; i < sections; i++) g.add(box([0.05, [0, 0.46, 0.74, 1.1][tier], [0, 0.24, 0.54, 0.86][tier]], M.copper, [(i * len) / sections, AXIS, 0]));
+  const sections = qtyOf(build, 'rail'), r = tierOf(build, 'rail');
+  if (slot === 'rail' && tier) for (let i = 1; i < sections; i++) g.add(box([0.09, 2 * BORE[r] + 0.09, [0, 0.4, 0.58, 0.77][r]], M.copper, [(i * len) / sections, Y, 0]));
   if (slot === 'armature' || slot === 'projectile') {
-    const [x, z] = spots[0], w = slot === 'projectile' ? Math.max(0.6, slugSize(single!, build.slug).len * 0.8) : 0.6;
-    g.add(cyl(0.3, 0.12, M.dark, [x, 0.06, z]), cyl(0.05, 0.6, M.steel, [x, 0.36, z]), box([w, 0.06, 0.5], M.wood, [x, 0.69, z]));
+    const [x, z] = at[slot], w = slot === 'projectile' ? Math.max(0.6, slugSize(single!, build.slug).len * 0.8) : 0.6;
+    g.add(...(at.deck ? [] : [cyl(0.3, 0.12, M.dark, [x, 0.06, z])]), cyl(0.05, 0.6, M.steel, [x, 0.36, z]), box([w, 0.06, 0.5], M.wood, [x, 0.69, z]));
   }
-  if (slot === 'frame' && single) { const shell = buildShell(single, len, tierOf(build, 'rail'), AXIS, (k) => buildBody(k, single, AXIS, baysOf(build, at))); g.add(shell.group); g.userData.shell = shell; }
+  if (slot === 'frame' && single) { const shell = buildShell(single, rigOf(build, at)); g.add(shell.group); g.userData.shell = shell; }
   g.userData.slot = slot;
   return g;
 }
 
-/** 連接各部件的電纜：每一排電容都接到匯流排 */
+/** 電纜：炮尾法蘭接一大束，呈扇形落到甲板；家用插座和冷卻各自拉線 */
 export function buildCables(build: Build): T.Group {
-  const g = new T.Group(), at = layout(build);
-  const p = tierOf(build, 'power'), c = tierOf(build, 'cap'), s = tierOf(build, 'shaper'), r = tierOf(build, 'rail');
-  const capLeft = Math.min(...at.cap.map((q) => q[0]));
-  if (p && c) for (const [x, z] of at.power) g.add(cable([[x + 0.35, 0.25, z + 0.2], [x + 0.7, 0.05, z * 0.8 + 0.3], [capLeft - 0.5, 0.05, z * 0.5 + 0.2], [capLeft, 0.4, z * 0.4]]));
+  const g = new T.Group(), at = plan(build), parts: T.Object3D[] = [];
+  const c = tierOf(build, 'cap'), r = tierOf(build, 'rail'), base = at.deck ? DECK : 0.05;
+  for (const [x, z, id] of at.power) if (id && PART[id].tier === 1) parts.push(cable([[x + 0.45, 0.25, z], [x + 0.75, 0.05, z * 0.8 + 0.15], [at.tail - 0.15, 0.06, z * 0.4 + 0.1], [at.tail + 0.1, at.deck ? 0.3 : 0.06, z * 0.3]]));
+  if (!at.deck) for (const [x, z, id] of at.power) if (id && PART[id].tier > 1) parts.push(cable([[x + 0.3, 0.3, z + 0.2], [x + 0.5, 0.05, z + 0.3], [at.cap[at.cap.length - 1][0], 0.2, z * 0.4]]));
   if (c && r) {
-    const thick = 0.03 + 0.01 * c;
-    for (const [x, z] of at.cap) g.add(cable([[x + 0.3, 0.95, z], [Math.min(-1.7, x + 0.8), 1.15, z * 0.7], [-1.5, 0.8, z * 0.25]], z > 0 ? M.red : M.rubber, thick * 0.8));
-    for (const k of [-1, 1]) {
-      const mid: [number, number, number][] = s ? [[-1.05, 0.95, k * 0.2], [-0.6, 0.9, k * 0.15]] : [[-1, 0.6, k * 0.18], [-0.6, 0.7, k * 0.15]];
-      g.add(cable([[-1.5, 0.8, k * 0.2], ...mid, [-0.15, AXIS + k * 0.1, k * 0.1], [0.12, AXIS + k * 0.17, 0]], k > 0 ? M.red : M.rubber, thick));
-    }
+    const n = [0, 4, 8, 12][r];
+    plugs(BORE[r], n).forEach(([y, z], i) => {
+      const s = Math.sign(z), out = Math.abs(z);
+      parts.push(cable([[-0.2, Y + y, z], [-0.42, Y + y * 1.05, z * 1.15], [-0.62 - 0.12 * (i % 3), Y - 0.35 + y * 0.6, s * (out + 0.16)], [-0.55 - 0.1 * (i % 4), base, s * (0.2 + 0.45 * out)]], i % 3 ? M.rubber : M.red, 0.026 + 0.006 * r));
+    });
+    if (!at.deck) for (const [x, z] of at.cap) parts.push(cable([[x + 0.2, 0.68, z], [Math.min(-0.65, x + 0.5), 0.75, z * 0.6], [-0.55, 0.06, z * 0.3]], M.red, 0.03));
   }
+  // 冷卻喉：沿甲板去到炮尾上面
+  if (r) for (const [x, z, id] of at.cooling) if (id && PART[id].tier > 1) parts.push(cable(at.deck ? [[x, base + 0.55, z], [x + 0.35, base + 0.75, z * 0.9], [-1.2, Y + 0.05, z * 0.7], [0.1, Y + BORE[r] * 0.7, z * 0.4]] : [[x, 0.7, z], [x, 1.2, z + 0.3], [x, Y + BORE[r], -0.1]], M.ice, 0.032));
+  if (parts.length) g.add(...bake(parts));
   return g;
 }

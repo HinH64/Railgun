@@ -5,7 +5,7 @@ import type { Shot } from '../sim/game';
 import type { Target } from '../sim/targets';
 import { Bolts, Chips, Domes, GLOW, PUFF, Particles, STREAK, machCone, noiseTex, rand, spread, type V } from './fx';
 import { isSoft } from '../sim/targets';
-import { AXIS, buildCables, buildSlot, layout, railLength, slotKey, slugMesh, slugSize } from './gun';
+import { AXIS, SCALE, buildCables, buildSlot, layout, railLength, slotKey, slugMesh, slugSize } from './gun';
 import { M, box, cyl, group, dispose } from './kit';
 import { applyLivery, fillBoards } from './paint';
 import { moveShell, type Shell } from './shell';
@@ -79,7 +79,7 @@ export class Stage {
   private closed = false;
   private armed = false;
   private sinceBreaker = 9;
-  private round: { o: T.Object3D; t: number } | null = null;
+  private round: { o: T.Object3D; t: number; x: number; z: number } | null = null;
   private alarm = new T.PointLight('#ff2a14', 0, 16, 1.2);
   private beacon!: T.Group;
   private dome = new T.MeshStandardMaterial({ color: '#c02616', roughness: 0.3, emissive: '#ff2a14', emissiveIntensity: 0.1 });
@@ -103,12 +103,14 @@ export class Stage {
     sun.shadow.normalBias = 0.03;
     this.sun = sun;
     this.beacon = group(cyl(0.035, 1.9, M.steel, [0, 0.95, 0]), cyl(0.13, 0.06, M.dark, [0, 1.93, 0]), cyl(0.11, 0.2, this.dome, [0, 2.06, 0], 'y', 0.08));
-    this.beacon.position.set(-0.35, 0, -1.15);
+    this.beacon.position.set(-0.6, 0, -1.6);
+    this.beacon.scale.y = 1.3;
     this.gun.add(this.beacon);
     this.scene.add(this.alarm, sun, sun.target, this.flash, this.ember, this.fx.mesh, this.chips.mesh, this.bolts.mesh, this.domes.group, this.cone);
     this.post = new Post(this.renderer, this.scene, this.camera);
 
     this.scenery();
+    this.gun.scale.setScalar(SCALE);
     this.scene.add(this.gun);
 
     this.frame = new T.Group();
@@ -248,13 +250,14 @@ export class Stage {
   private homePose() {
     const at = this.build ? layout(this.build) : { left: -4, right: 2 }, cx = (at.left + at.right) / 2;
     if (this.camera.aspect < 1.1) return this.fitHome(at.left, at.right);
-    const d = (4.6 + (at.right - at.left) * 0.88) * this.wide();
-    return { look: new T.Vector3(cx, 1.25 + d * 0.03, 0), pos: new T.Vector3(cx - d * 0.3, 0.95 + d * 0.2, d * 0.9) };
+    const d = (3 + (at.right - at.left) * 0.8) * this.wide();
+    // 由炮口那邊斜望過來，炮管先夠氣勢
+    return { look: new T.Vector3(cx, 0.95 + d * 0.03, 0), pos: new T.Vector3(cx + d * 0.42, 0.75 + d * 0.17, d * 0.84) };
   }
   /** 直向畫面：由炮尾斜看出去，長炮沿對角線伸展，比橫看大得多。逐步退後到整支炮剛好入鏡 */
   private fitHome(left: number, right: number) {
-    const cam = new T.PerspectiveCamera(this.fov, this.camera.aspect, 0.1, 500), look = new T.Vector3((left + right) / 2, 0.9, 0), dir = new T.Vector3(-0.72, 0.5, 0.62).normalize(), p = new T.Vector3();
-    const corners = [left - 0.6, right + 0.3].flatMap((x) => [0, 2.1].flatMap((y) => [-1.2, 1.5].map((z) => [x, y, z] as const)));
+    const cam = new T.PerspectiveCamera(this.fov, this.camera.aspect, 0.1, 500), look = new T.Vector3((left + right) / 2, 0.9, 0), dir = new T.Vector3(0.72, 0.42, 0.66).normalize(), p = new T.Vector3();
+    const corners = [left - 0.1, right + 0.3].flatMap((x) => [0, 1.7].flatMap((y) => [-0.75, 1.1].map((z) => [x, y, z] as const)));
     for (let d = 5; d < 60; d *= 1.04) {
       cam.position.copy(look).addScaledVector(dir, d);
       cam.lookAt(look);
@@ -291,7 +294,7 @@ export class Stage {
     }
     // 藏在艙內的零件不用投影；家用插座在艙外，照投
     const covered = !!this.shell, socket = 'socket' in build.items.power;
-    for (const id of ['power', 'cap', 'shaper', 'cooling'] as const) this.slots.get(id)?.traverse((o) => { o.userData.cast ??= o.castShadow; o.castShadow = o.userData.cast && !(covered && (id !== 'power' || !socket)); });
+    for (const id of ['power', 'cap'] as const) this.slots.get(id)?.traverse((o) => { o.userData.cast ??= o.castShadow; o.castShadow = o.userData.cast && !(covered && (id !== 'power' || !socket)); });
     if (this.cables) dispose(this.cables);
     this.cables = buildCables(build);
     this.gun.add(this.cables);
@@ -339,10 +342,11 @@ export class Stage {
   load() {
     this.unload();
     const id = idOf(this.build!, 'projectile')!, o = slugMesh(id, this.build!.slug);
-    o.scale.setScalar(1.15);
+    o.scale.setScalar(SCALE);
     this.stand(false);
     this.scene.add(o);
-    this.round = { o, t: 0 };
+    const [x, z] = layout(this.build!).projectile;
+    this.round = { o, t: 0, x, z };
   }
   /** 合閘：燈由電源一路亮到炮口 */
   breaker() { this.closed = true; this.sinceBreaker = 0; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.2 + 0.08 * this.rank); }
@@ -362,8 +366,8 @@ export class Stage {
       const a = ease(clamp(r.t / 0.6)), b = clamp((r.t - 0.6) / 0.4) ** 3;
       // 大炮的彈芯相對很細，飛行途中放大、升高才看得清
       const big = Math.min(2.2, railLength(this.build!) * 0.22);
-      r.o.scale.setScalar(1.15 + Math.sin(Math.min(1, r.t) * Math.PI) * big);
-      r.o.position.set(1.75 + (0.35 + len * 0.4 - 1.75) * a, 0.85 + (AXIS - 0.85) * a + Math.sin(a * Math.PI) * 0.7 + big * 0.42 * (a - b), 1.75 + (0.75 - 1.75) * a - 0.75 * b);
+      r.o.scale.setScalar(SCALE + (1.15 - SCALE) * r.t + Math.sin(Math.min(1, r.t) * Math.PI) * big);
+      r.o.position.set(r.x + (0.2 + len * 0.4 - r.x) * a, 0.55 + (AXIS - 0.55) * a + Math.sin(a * Math.PI) * 0.7 + big * 0.42 * (a - b), r.z + (0.75 - r.z) * a - 0.75 * b);
       if (r.t < 1 && !this.calm) this.fx.emit({ kind: GLOW, at: r.o.position, size: [0.35 + big * 0.35, 0.1], life: 0.12, hot: [1.6, 1.1, 0.5] });
       if (was < 1 && r.t === 1) {
         this.recoilV -= 1.3; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.34);
@@ -376,10 +380,10 @@ export class Stage {
     this.sinceBreaker += real;
     if (this.closed && at && !this.calm) {
       const p = at.power[0], c = at.cap[Math.floor(at.cap.length / 2)] ?? [-1.6, 0], hop = (t: number, a: V, b: V) => { if (was <= t && this.sinceBreaker > t) for (let i = 0; i < 2 + this.rank; i++) this.bolts.zap(a, b, 0.02 + 0.008 * this.rank, CYAN, 0.2, 0.14); };
-      hop(0.02, { x: p[0], y: 0.9, z: p[1] + 0.3 }, { x: c[0], y: 1, z: c[1] + 0.3 });
-      hop(0.2, { x: c[0], y: 1, z: c[1] + 0.3 }, { x: 0, y: AXIS, z: 0.2 });
+      hop(0.02, { x: p[0], y: 0.45, z: p[1] + 0.3 }, { x: c[0], y: 0.5, z: c[1] + 0.3 });
+      hop(0.2, { x: c[0], y: 0.5, z: c[1] + 0.3 }, { x: 0, y: AXIS, z: 0.2 });
       hop(0.38, { x: 0, y: AXIS, z: 0.15 }, { x: at.muzzle, y: AXIS, z: 0.15 });
-      if (was <= 0.02 && this.sinceBreaker > 0.02) this.sparks({ x: p[0], y: 1, z: p[1] + 0.4 }, 16 + 14 * this.rank, 1, 5, 1, 0.9, 0.012);
+      if (was <= 0.02 && this.sinceBreaker > 0.02) this.sparks({ x: p[0], y: 0.5, z: p[1] + 0.4 }, 16 + 14 * this.rank, 1, 5, 1, 0.9, 0.012);
     }
     const flick = this.sinceBreaker < 0.75 && !this.calm ? (Math.random() < 0.55 ? 0.15 : 1) : 1;
     this.lit += ((this.closed ? 1 : 0) - this.lit) * (1 - Math.exp(-real * 9));
@@ -891,7 +895,7 @@ export class Stage {
     this.every('suck', 90 * power, real, () => { const a = rand(6.3), b = rand(-0.3, 1.2), r = rand(1.4, 3), tx = rand(len * 0.5), dir: V = { x: Math.cos(a) * Math.cos(b), y: Math.sin(b), z: Math.sin(a) * Math.cos(b) }, s = r / 0.45;
       this.fx.emit({ kind: STREAK, at: { x: tx + dir.x * r, y: Math.max(0.1, AXIS + dir.y * r), z: dir.z * r }, v: [-dir.x * s, -dir.y * s, -dir.z * s], size: [0.014, 0.006], life: 0.42, hot: color, cool: 0.5 }); });
     this.every('arc', 34 * power ** 2 + (q > 1 ? 40 : 0), real, () => { const x = rand(0.05, 0.95) * len * power; this.bolts.zap({ x, y: AXIS - 0.2, z: 0.13 }, { x: x + spread(0.4), y: AXIS + 0.22, z: 0.13 }, 0.012 + 0.012 * power, color, 0.09, 0.3); });
-    if (at && q > 0.45) this.every('feed', 9 * power + (q > 1 ? 14 : 0), real, () => { const c = at.cap[Math.floor(rand(at.cap.length))]; this.bolts.zap({ x: c[0] + spread(0.3), y: rand(0.9, 1.5), z: c[1] }, { x: rand(0.2), y: AXIS + spread(0.2), z: 0.1 }, 0.024, color, 0.12, 0.12); });
+    if (at && q > 0.45) this.every('feed', 9 * power + (q > 1 ? 14 : 0), real, () => { const c = at.cap[Math.floor(rand(at.cap.length))]; this.bolts.zap({ x: c[0] + spread(0.3), y: rand(0.4, 0.75), z: c[1] }, { x: rand(0.2), y: AXIS + spread(0.2), z: 0.1 }, 0.024, color, 0.12, 0.12); });
     if (q > 1) this.every('leak', 60, real, () => this.sparks({ x: rand(len), y: AXIS, z: 0.15 }, 1, rand() < 0.5 ? -1 : 1, 5, 1, 0.8));
     this.flashAt({ x: 0.3, y: AXIS + 0.2, z: 1.2 }, 11 * power ** 2 * rand(0.75, 1.1), q > 1 ? '#ff9a50' : '#8fecff');
     if (power > 0.6) this.every('glow', 14, real, () => this.fx.emit({ kind: GLOW, at: { x: 0.15, y: AXIS, z: 0.15 }, size: [0.3, 0.7 * power], life: 0.16, hot: [color[0] * 0.3, color[1] * 0.3, color[2] * 0.3] }));
