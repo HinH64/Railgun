@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { PART, PARTS, SLOTS, baysTotal, baysUsed, countOf, idOf, priceOf, qtyOf, statsOf, unitsOf, withCount, withOnly, type Build, type Slot } from '../src/sim/parts';
 import { STATS } from '../src/sim/statinfo';
-import { KINDS, label, piecesThrough, stack, totalMm } from '../src/sim/targets';
+import { KINDS, MATERIALS, label, piecesThrough, stack, totalMm } from '../src/sim/targets';
 import { ASKS, VISITOR, askAt, drawEncore, targetFor, upcoming } from '../src/sim/requests';
-import { bankOf, chargeRate, coolDown, fireGun, hitTarget, impactSpeed, penetration, supplyOf } from '../src/sim/physics';
+import { bankOf, chargeRate, coolDown, fireGun, hitTarget, impactSpeed, penetration, shapeTip, supplyOf } from '../src/sim/physics';
 import { addBlock, addOne, bailout, bareBuild, buy, load, newBuild, newGame, payout, planBuy, removeOne, repair, sell, setSlug, shoot, targetOf, type GameState, marksOf } from '../src/sim/game';
 import { stock } from '../src/sim/livery';
 import { rng } from './bot';
@@ -323,5 +323,30 @@ describe('發射與存檔', () => {
     expect(r.state.best).toEqual({ paperx1: 1, canx1: 1, canx3: 1 });
     expect(r.state.pick).toBe('woodx1');
     expect(r.note).toBeTruthy();
+  });
+});
+
+describe('西瓜', () => {
+  const cheap = (l: number, d: number) => make({ cap: 'salvage', projectile: 'aluslug' }, { cap: 2 }, { length: l, diameter: d });
+  const deep = (b: Build, n = 1) => hitTarget(b, fireGun(b)!, stack('melon', n), 0.5);
+  it('便宜的炮調好彈芯就射得穿一個，三個要再升級', () => {
+    expect(priceOf(cheap(0.05, 0.01), 'cap') + priceOf(cheap(0.05, 0.01), 'projectile')).toBeLessThan(200);
+    expect(deep(cheap(0.05, 0.01)).cleared).toBe(false);
+    expect(deep(cheap(0.05, 0.006)).cleared).toBe(true);
+    expect(deep(cheap(0.05, 0.006), 3).cleared).toBe(false);
+  });
+  it('硬幣和起步炮射不穿', () => expect(deep(newBuild()).fraction).toBeLessThan(0.3));
+  it('越快越深，短彈芯也沒有硬上限', () => {
+    const at = (v: number) => penetration({ length: 0.05, density: 7850, hardness: 160 }, v, MATERIALS.flesh);
+    expect(at(60)).toBeGreaterThan(at(30));
+    expect(at(100)).toBeGreaterThan(250);
+  });
+  it('射不穿時會提示免費的彈芯調整', () => {
+    const thick = shapeTip(cheap(0.05, 0.01), stack('melon'))!;
+    expect(thick).toContain('調幼');
+    expect(thick).not.toContain('縮短');
+    expect(shapeTip(newBuild(), stack('melon'))).toContain('棒形');
+    expect(shapeTip(cheap(0.16, 0.006), stack('melon'), { charge: 0.3 })).toContain('充滿電');
+    expect(shapeTip(cheap(0.05, 0.006), stack('melon', 3))).toBeNull();
   });
 });

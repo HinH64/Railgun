@@ -1,10 +1,10 @@
-export interface Material { name: string; density: number; strength: number; hardness: number; color: string; /** 軟物不磨彈尖，也不會噴火花 */ soft?: boolean }
+export interface Material { name: string; density: number; strength: number; hardness: number; color: string; /** 軟物不磨彈尖，也不會噴火花 */ soft?: boolean; /** 有阻力系數的軟物：彈芯不會磨蝕，靠重量和初速衝進去 */ drag?: number }
 
 // strength：抗穿透強度 (Pa)；hardness：維氏硬度，彈芯比它軟就會變形
 export const MATERIALS = {
   paper: { name: '紙皮', density: 120, strength: 0.00035e9, hardness: 1, color: '#c8985c', soft: true },
   aluminium: { name: '鋁', density: 2700, strength: 0.065e9, hardness: 60, color: '#c9ced0', soft: true },
-  flesh: { name: '瓜肉', density: 950, strength: 0.002e9, hardness: 1, color: '#d8402f', soft: true },
+  flesh: { name: '瓜肉', density: 950, strength: 0.0006e9, hardness: 1, color: '#d8402f', soft: true, drag: 0.45 },
   wood: { name: '木', density: 650, strength: 0.035e9, hardness: 5, color: '#b98148', soft: true },
   foam: { name: '隔熱棉', density: 40, strength: 0.0005e9, hardness: 1, color: '#efe3c0', soft: true },
   concrete: { name: '混凝土', density: 2400, strength: 0.4e9, hardness: 100, color: '#a9a298' },
@@ -33,8 +33,8 @@ export interface Target extends Kind { n: number; bounty: number; per: number }
 const list: Kind[] = [
   { id: 'paper', name: '紙皮', unit: '塊', tip: '甚麼都射得穿。', curve: 1, distance: 4, layers: [{ material: 'paper', mm: 5 }] },
   { id: 'can', name: '汽水罐', unit: '個', tip: '起步炮加一組電容就夠力。', curve: 1, distance: 4, layers: [{ material: 'aluminium', mm: 0.1 }, { material: 'aluminium', mm: 0.1 }] },
-  { id: 'melon', name: '西瓜', unit: '個', tip: '很軟但很厚，要重一點的彈芯。', curve: 1, distance: 8, layers: [{ material: 'flesh', mm: 250 }] },
-  { id: 'wood', name: '木板', unit: '塊', tip: '不用快，長身的彈芯最有效。', curve: 1.2, distance: 10, layers: [{ material: 'wood', mm: 10 }] },
+  { id: 'melon', name: '西瓜', unit: '個', tip: '軟但很厚。彈芯要幼，長短適中：太短無力，太長飛不快。', curve: 1, distance: 8, layers: [{ material: 'flesh', mm: 250 }] },
+  { id: 'wood', name: '木板', unit: '塊', tip: '彈芯越幼，力越集中。太長太重反而飛不快。', curve: 1.2, distance: 10, layers: [{ material: 'wood', mm: 10 }] },
   { id: 'fridge', name: '雪櫃', unit: '部', tip: '兩層薄鋼夾隔熱棉。', curve: 1.3, distance: 25, layers: [{ material: 'steel', mm: 1 }, { material: 'foam', mm: 40 }, { material: 'steel', mm: 1 }] },
   { id: 'steel', name: '鋼板', unit: '塊', tip: '開始要講初速。', curve: 1.6, distance: 50, layers: [{ material: 'steel', mm: 20 }] },
   { id: 'safe', name: '夾萬', unit: '個', tip: '鋼殼灌滿混凝土。', curve: 1.6, distance: 80, layers: [{ material: 'steel', mm: 10 }, { material: 'concrete', mm: 60 }, { material: 'steel', mm: 10 }] },

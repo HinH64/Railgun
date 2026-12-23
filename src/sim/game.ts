@@ -143,7 +143,7 @@ const VIEWS = 38; // 每 $1 廣告費大約要幾多觀看
 
 export interface Shot {
   gun: GunResult; hit: HitResult; target: Target; pay: ReturnType<typeof payout>; before: number; build: Build;
-  fee: number; fault: number; net: number;
+  fee: number; fault: number; net: number; charge: number;
   views: number;
   /** 完成後新出現的留言 */
   fresh: Ask | null;
@@ -178,7 +178,7 @@ export function shoot(s: GameState, charge: number, rnd: () => number): { state:
   };
   const known = asksOf(s).map((a) => a.key), fresh = hit.cleared ? asksOf(next).find((a) => !known.includes(a.key) || (extra && a.key === 'encore')) ?? null : null;
   if (hit.cleared && !extra) next.pick = upcoming(best)[0].key;
-  return { shot: { gun, hit, target, pay, before, build: structuredClone(b), fee, fault, blown: blown?.part.name ?? null, net: pay.total - fee - fault, views, fresh }, state: next };
+  return { shot: { gun, hit, target, pay, before, build: structuredClone(b), fee, fault, charge, blown: blown?.part.name ?? null, net: pay.total - fee - fault, views, fresh }, state: next };
 }
 
 /** 砌不出能開的炮又不夠錢時，補到起步資金，避免卡死 */

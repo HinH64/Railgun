@@ -2,7 +2,7 @@ import * as audio from './audio';
 import { Stage } from './render/stage';
 import { addBlock, addOne, askOf, asksOf, bailout, buy, load, marksOf, newGame, planBuy, removeOne, repair, repairCost, resale, sell, setSlug, shoot, targetOf, unitResale, type GameState, type Shot } from './sim/game';
 import { PART, PARTS, SLOT, SLOTS, baysTotal, baysUsed, countOf, countable, idOf, mixable, priceOf, qtyOf, statsOf, tierOf, unitsOf, weightOf, type Part, type Slot } from './sim/parts';
-import { bankOf, bottleneck, chargeRate, fireGun, hitTarget, impactSpeed, supplyOf, unitFault, type GunResult } from './sim/physics';
+import { bankOf, bottleneck, chargeRate, fireGun, hitTarget, impactSpeed, shapeTip, supplyOf, unitFault, type GunResult } from './sim/physics';
 import { HEADLINE, STATS, kg, si, sig, type StatInfo } from './sim/statinfo';
 import { targetFor, type Ask } from './sim/requests';
 import { COLORS, PATTERNS, type Livery } from './sim/livery';
@@ -546,7 +546,7 @@ function finish(shot: Shot) {
     ? `衝擊強度只有${target.name}障壁的 ${(hit.shieldRatio! * 100).toPrecision(2)}%。`
     : hit.cleared ? `初速 ${sig(gun.velocity)} m/s，穿出後仍有 ${sig(hit.exitVelocity)} m/s。`
       : `初速 ${sig(gun.velocity)} m/s，還差 ${mm(hit.total - hit.depth)} mm 才全部射穿。`;
-  if (!hit.cleared && !bounced) box.querySelector('.why')!.textContent += bottleneck(shot.build, gun, state.health);
+  if (!hit.cleared && !bounced) box.querySelector('.why')!.textContent += (state.health > 0.25 && shapeTip(shot.build, target, { charge: shot.charge, health: state.health })) || bottleneck(shot.build, gun, state.health);
   if (fault) box.querySelector('.why')!.textContent += '有一組「' + blown + '」爆了，今炮少了電。';
   box.querySelector('dl')!.replaceChildren(...([
     pair('影片觀看', count(shot.views)),

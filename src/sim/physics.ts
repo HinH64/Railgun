@@ -1,4 +1,4 @@
-import { TIER_VOLTS, baysTotal, baysUsed, qtyOf, statsOf, unitsOf, weightOf, type Build, type Slug } from './parts';
+import { TIER_VOLTS, baysTotal, baysUsed, idOf, qtyOf, statsOf, unitsOf, weightOf, type Build, type Slug } from './parts';
 import { MATERIALS, totalMm, type Target, isSoft } from './targets';
 
 export interface GunResult {
@@ -169,7 +169,9 @@ export function fireGun(b: Build, { charge = 1, health = 1, heat: carry = 0, ene
 export const coolDown = (b: Build, heat: number) => heat / (1 + cooled(b, 'rate', 0.6) + statsOf(b, 'frame')!.vent);
 
 /** 單一材料的穿深 (mm)：低速受強度限制，高速趨向流體極限 L√(ρp/ρt)；彈芯比靶軟會打折 */
-export function penetration(slug: { length: number; density: number; hardness: number }, velocity: number, mat: { density: number; strength: number; hardness: number }) {
+export function penetration(slug: { length: number; density: number; hardness: number }, velocity: number, mat: { density: number; strength: number; hardness: number; drag?: number }) {
+  // 瓜肉這類軟物磨不蝕彈芯：彈芯只受阻力和強度減速，一路衝到停為止，沒有長度上限
+  if (mat.drag) return (slug.length * 1000 * slug.density) / (mat.drag * mat.density) * Math.log(1 + (mat.drag * mat.density * velocity ** 2) / (2 * mat.strength));
   const rigid = (slug.density * velocity ** 2) / (2 * mat.strength);
   const hydro = Math.sqrt(slug.density / mat.density);
   if (rigid <= 0) return 0;
@@ -242,4 +244,28 @@ export function bottleneck(b: Build, gun: GunResult | null, health: number): str
   if (gun.pulseSpent > 0.6) return '出膛時電流仍很強，加多幾節軌道會更快。';
   if (gun.pulseSpent < 0.1) return '電流在出膛前已放完，軌道偏長。加電容更有用。';
   return '各部件大致平衡。可以試試調彈芯尺寸。';
+}
+
+/** 射不穿時：同一支炮只改彈芯尺寸（免費）會不會明顯深一點 */
+export function shapeTip(b: Build, target: Target, condition: FireOptions = {}): string | null {
+  const id = idOf(b, 'projectile'), mat = statsOf(b, 'projectile'), now = fireGun(b, condition);
+  if (!id || !mat || !now) return null;
+  const was = hitTarget(b, now, target).fraction, full = (condition.charge ?? 1) < 0.95 && fireGun(b, { ...condition, charge: 1 });
+  if (full && was < 1 && hitTarget(b, full, target).cleared) return '充滿電就有機會射穿，下次按住久一點。';
+  if (id === 'coin') return target.id === 'paper' || target.id === 'can' ? null : '硬幣又薄又輕，衝不深。換一款棒形彈芯，再調長。';
+  const [l0, l1] = mat.lengths, [d0, d1] = mat.diameters;
+  // 射得穿的話揀改動最少的（只改一樣優先），否則揀最深的
+  const step = (x: number, y: number) => (x === y ? 0 : 0.4 + Math.abs(Math.log(x / y))), far = (s: Slug) => step(s.length, b.slug.length) + step(s.diameter, b.slug.diameter);
+  let best = b.slug, top = was;
+  const lengths = [b.slug.length, ...Array.from({ length: 7 }, (_, i) => l0 * (l1 / l0) ** (i / 6))], widths = [b.slug.diameter, ...Array.from({ length: 5 }, (_, i) => d0 * (d1 / d0) ** (i / 4))];
+  for (const length of lengths) for (const diameter of widths) {
+    const slug = { length, diameter }, next = { ...b, slug }, gun = fireGun(next, condition);
+    if (!gun) continue;
+    const f = hitTarget(next, gun, target).fraction;
+    if (f > top + 0.005 || (f >= 1 && top >= 1 && far(slug) < far(best))) { top = f; best = slug; }
+  }
+  if (top < was * 1.25 && !(top >= 1 && was < 0.97)) return null;
+  const dir = (x: number, y: number, more: string, less: string) => (y > x * 1.12 ? [more] : y < x * 0.88 ? [less] : []);
+  const how = [...dir(b.slug.length, best.length, '調長', '縮短'), ...dir(b.slug.diameter, best.diameter, '調粗', '調幼')].join('、');
+  return how ? `先試免費的：彈芯${how}，${top >= 1 ? '同一支炮就有機會射穿' : `大約可以深 ${(top / was).toFixed(1)} 倍`}。` : null;
 }
