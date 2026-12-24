@@ -67,6 +67,7 @@ try {
   throw e;
 }
 stage.onShell = audio.shell;
+stage.onLoad = (cue) => audio.load(cue, tierOf(state.build, 'rail'));
 stage.onPick = (s) => { if (!busy) { slot = s; render(); openShop(true); } };
 
 function commit(next: GameState | null, sound?: () => void) {
@@ -474,7 +475,7 @@ function resetRitual() {
 }
 const ready = () => !busy && !document.querySelector('dialog[open]') && !$('ritual').classList.contains('off') && $('ritual').offsetParent !== null;
 
-function doLoad() { if (!ready() || step !== STEP.load) return; stage.load(); audio.load(stage.rank); advance(STEP.power); }
+function doLoad() { if (!ready() || step !== STEP.load) return; stage.load(); advance(STEP.power); }
 function doPower() { if (!ready() || step !== STEP.power) return; stage.breaker(); audio.breaker(stage.rank); advance(STEP.charge); }
 function doCover() { if (!ready() || step !== STEP.cover) return; stage.arm(); audio.arm(stage.rank); advance(STEP.fire); }
 function doFire() {
@@ -625,7 +626,7 @@ function goHome() {
 }
 
 /** 推桿、電閘、保險蓋：可以拖，輕按亦可 */
-function lever(b: HTMLButtonElement, axis: 'x' | 'y', sign: 1 | -1, travel: number, want: () => boolean, run: () => void) {
+function lever(b: HTMLButtonElement, axis: 'x' | 'y', sign: 1 | -1, travel: number, want: () => boolean, run: () => void, follow: (p: number) => void = () => {}) {
   let from: number | null = null, moved = 0;
   const at = (e: PointerEvent) => (axis === 'x' ? e.clientX : e.clientY);
   b.addEventListener('pointerdown', (e) => {
@@ -638,6 +639,7 @@ function lever(b: HTMLButtonElement, axis: 'x' | 'y', sign: 1 | -1, travel: numb
     moved = Math.max(0, (at(e) - from) * sign) / travel;
     b.classList.add('drag');
     b.style.setProperty('--p', String(Math.min(1, moved)));
+    follow(moved);
     if (moved >= 1) { from = null; b.classList.remove('drag'); run(); }
   });
   const end = () => {
@@ -645,14 +647,14 @@ function lever(b: HTMLButtonElement, axis: 'x' | 'y', sign: 1 | -1, travel: numb
     from = null;
     b.classList.remove('drag');
     // 幾乎沒動 = 輕按；拖過一半也算完成
-    if (moved < 0.08 || moved > 0.5) run(); else paintRitual();
+    if (moved < 0.08 || moved > 0.5) run(); else { follow(0); paintRitual(); }
   };
   b.addEventListener('pointerup', end);
-  b.addEventListener('pointercancel', () => { from = null; b.classList.remove('drag'); paintRitual(); });
+  b.addEventListener('pointercancel', () => { if (from !== null) follow(0); from = null; b.classList.remove('drag'); paintRitual(); });
   // 讀屏軟件只會送出 click
   b.addEventListener('click', (e) => { if (e.detail === 0 && want()) run(); });
 }
-lever(loadBtn, 'x', 1, 60, () => ready() && step === STEP.load, doLoad);
+lever(loadBtn, 'x', 1, 60, () => ready() && step === STEP.load, doLoad, (p) => stage.pull(p));
 lever(powerBtn, 'y', 1, 44, () => ready() && step === STEP.power, doPower);
 lever(fireBtn, 'y', -1, 40, () => ready() && step === STEP.cover, doCover);
 fireBtn.addEventListener('pointerdown', (e) => { if (e.button === 0 && step === STEP.fire) doFire(); });

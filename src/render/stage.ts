@@ -5,8 +5,9 @@ import type { Shot } from '../sim/game';
 import type { Target } from '../sim/targets';
 import { Bolts, Chips, Domes, GLOW, PUFF, Particles, STREAK, machCone, noiseTex, rand, spread, type V } from './fx';
 import { isSoft } from '../sim/targets';
-import { AXIS, SCALE, buildCables, buildSlot, layout, railLength, slotKey, slugMesh, slugSize } from './gun';
+import { AXIS, SCALE, buildCables, buildLoader, buildSlot, layout, loaderKey, railLength, slotKey, slugMesh, slugSize } from './gun';
 import { M, box, cyl, group, dispose } from './kit';
+import { CUES, type Loader } from './loader';
 import { applyLivery, fillBoards } from './paint';
 import { moveShell, type Shell } from './shell';
 import { stock, type Livery } from '../sim/livery';
@@ -21,12 +22,17 @@ const CYAN: [number, number, number] = [1.6, 5, 6], AMBER: [number, number, numb
 const clamp = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = (x: number) => x * x * (3 - 2 * x);
 
+export type LoadCue = keyof typeof CUES | 'lock';
+/** 自動裝彈要幾多秒 */
+const LOAD_TIME = 2.5;
 export interface ShotHooks { rail(): void; launch(): void; near(): void; impact(): void; depth(mm: number): void; layer(index: number): void; burst(): void; far(): void; end(): void }
 
 export class Stage {
   onPick: (slot: Slot) => void = () => {};
   /** 外殼開始打開、完全合上 */
   onShell: (open: boolean, loose: boolean) => void = () => {};
+  /** 裝彈做到哪一步 */
+  onLoad: (cue: LoadCue) => void = () => {};
   private open = 0;
   private blast = false;
   private coat: { livery: Livery; marks: string[] } = { livery: stock(), marks: [] };
@@ -81,7 +87,12 @@ export class Stage {
   private closed = false;
   private armed = false;
   private sinceBreaker = 9;
-  private round: { o: T.Object3D; t: number; x: number; z: number } | null = null;
+  private loader: Loader | null = null;
+  private loadKey = '';
+  /** 裝彈進度；goal 跟着推桿走，done 之後一路做到鎖好 */
+  private round: { t: number; goal: number; done: boolean; fast: boolean } | null = null;
+  /** 裝彈時鏡頭借去炮尾；k 是借了幾多，from 是原來的位置 */
+  private peek: { k: number; pos: T.Vector3; look: T.Vector3 } | null = null;
   private alarm = new T.PointLight('#ff2a14', 0, 16, 1.2);
   private beacon!: T.Group;
   private dome = new T.MeshStandardMaterial({ color: '#c02616', roughness: 0.3, emissive: '#ff2a14', emissiveIntensity: 0.1 });
@@ -244,6 +255,7 @@ export class Stage {
     this.camera.updateProjectionMatrix();
     this.post.resize(w, h);
     this.orbit.maxDistance = 30 * this.wide();
+    this.unpeek();
     if (!this.update) this.frameHome(!this.homing);
     this.post.render(0); // 改尺寸會清空畫布，即時補畫一格
   }
@@ -259,7 +271,7 @@ export class Stage {
   /** 直向畫面：由炮尾斜看出去，長炮沿對角線伸展，比橫看大得多。逐步退後到整支炮剛好入鏡 */
   private fitHome(left: number, right: number) {
     const cam = new T.PerspectiveCamera(this.fov, this.camera.aspect, 0.1, 500), look = new T.Vector3((left + right) / 2, 0.9, 0), dir = new T.Vector3(0.72, 0.42, 0.66).normalize(), p = new T.Vector3();
-    const corners = [left - 0.1, right + 0.3].flatMap((x) => [0, 1.7].flatMap((y) => [-0.75, 1.1].map((z) => [x, y, z] as const)));
+    const corners = [left - 0.1, right + 0.3].flatMap((x) => [0, 1.7].flatMap((y) => [-0.75, 1.45].map((z) => [x, y, z] as const)));
     for (let d = 5; d < 60; d *= 1.04) {
       cam.position.copy(look).addScaledVector(dir, d);
       cam.lookAt(look);
@@ -299,6 +311,13 @@ export class Stage {
     this.slots.get('cap')?.traverse((o) => { o.userData.cast ??= o.castShadow; o.castShadow = o.userData.cast && !covered; });
     this.vents = [];
     this.slots.get('power')?.traverse((o) => { if (o.userData.fume) this.vents.push(o); });
+    const key = loaderKey(build);
+    if (key !== this.loadKey) {
+      this.loadKey = key;
+      if (this.loader) dispose(this.loader.group);
+      this.loader = buildLoader(build);
+      if (this.loader) this.gun.add(this.loader.group);
+    }
     if (this.cables) dispose(this.cables);
     this.cables = buildCables(build);
     this.gun.add(this.cables);
@@ -338,48 +357,62 @@ export class Stage {
       if (!this.calm) { this.trauma = Math.max(this.trauma, 0.16); this.fx.burst(s.loose ? 10 : 26, () => ({ kind: PUFF, at: { x: rand(0.4, len), y: AXIS + rand(-0.4, 0.5), z: 0.45 }, v: [spread(0.3), rand(-0.1, 0.5), rand(0.8, 2.2)], size: [0.06, rand(0.2, 0.55)], life: rand(0.5, 1.1), tint: STEAM, alpha: 0.4, drag: 2.6 })); }
     }
     const rattle = this.calm ? 0 : clamp(q) ** 2 * (s.loose ? 1.5 : 0.5) + (firing && !this.blast ? 1 : 0);
-    moveShell(s, this.open, this.round || this.closed || firing ? null : this.selected, this.round && this.round.t < 0.96 ? 1 : 0, rattle, Math.min(0.06, step), this.clock);
+    moveShell(s, this.open, this.round || this.closed || firing ? null : this.selected, this.round && this.round.t > 0 && this.round.t < 0.9 ? 1 : 0, rattle, Math.min(0.06, step), this.clock);
   }
 
   // ---------- 開炮儀式 ----------
-  /** 彈芯由架上飛入炮膛 */
+  /** 推桿拉到哪，裝彈就做到哪；只有推到底先會鎖上 */
+  pull(p: number) {
+    if (!this.loader || this.round?.done) return;
+    if (!this.round) {
+      if (p <= 0) return;
+      this.round = { t: 0, goal: 0, done: false, fast: false };
+      this.stand(false);
+      this.lookAtBreech();
+    }
+    this.round.goal = 0.8 * clamp(p);
+  }
   load() {
-    this.unload();
-    const id = idOf(this.build!, 'projectile')!, o = slugMesh(id, this.build!.slug);
-    o.scale.setScalar(SCALE);
-    this.stand(false);
-    this.scene.add(o);
-    const [x, z] = layout(this.build!).projectile;
-    this.round = { o, t: 0, x, z };
+    this.pull(1);
+    if (this.round) { this.round.goal = 1; this.round.done = true; }
+  }
+  private lookAtBreech() {
+    if (this.calm || this.update || this.peek) return;
+    if (this.homing) this.arrive();
+    this.orbit.enabled = false;
+    this.peek = { k: 0, pos: this.camera.position.clone(), look: this.orbit.target.clone() };
+  }
+  /** 鏡頭即刻還原 */
+  private unpeek() {
+    if (!this.peek) return;
+    this.camera.position.copy(this.peek.pos); this.orbit.target.copy(this.peek.look); this.lookNow.copy(this.peek.look);
+    this.orbit.enabled = !this.update; this.peek = null;
   }
   /** 合閘：燈由電源一路亮到炮口 */
-  breaker() { this.closed = true; this.sinceBreaker = 0; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.2 + 0.08 * this.rank); }
+  breaker() { if (this.round) this.round.fast = true; this.closed = true; this.sinceBreaker = 0; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.2 + 0.08 * this.rank); }
   /** 跳掣：電閘彈開，彈芯仍在膛內 */
   trip() { this.closed = false; this.charge = 0; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.4); }
   arm() { this.armed = true; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.2); }
-  private stand(on = true) { const s = this.slots.get('projectile')?.children[0]; if (s) s.visible = on; }
-  private unload() { if (this.round) { dispose(this.round.o); this.scene.remove(this.round.o); this.round = null; } this.stand(); }
+  private stand(on = true) { for (const id of ['projectile', 'armature'] as const) { const s = this.build && idOf(this.build, id) && this.slots.get(id)?.children[0]; if (s) s.visible = on; } }
+  private unload() { this.round = null; this.loader?.pose(0); this.stand(); }
   /** 全部還原：未裝彈、斷電 */
   reset() { this.unload(); this.closed = this.armed = false; this.charge = 0; this.alarm.intensity = 0; }
 
   private ceremony(real: number) {
-    if (this.round && this.round.t < 1) {
-      const r = this.round, was = r.t, len = slugSize(idOf(this.build!, 'projectile')!, this.build!.slug).len;
-      r.t = Math.min(1, r.t + real * 1.9);
-      // 先升到膛口旁，再橫向撞入
-      const a = ease(clamp(r.t / 0.6)), b = clamp((r.t - 0.6) / 0.4) ** 3;
-      // 大炮的彈芯相對很細，飛行途中放大、升高才看得清
-      const big = Math.min(2.2, railLength(this.build!) * 0.22);
-      r.o.scale.setScalar(SCALE + (1.15 - SCALE) * r.t + Math.sin(Math.min(1, r.t) * Math.PI) * big);
-      r.o.position.set(r.x + (0.2 + len * 0.4 - r.x) * a, 0.55 + (AXIS - 0.55) * a + Math.sin(a * Math.PI) * 0.7 + big * 0.42 * (a - b), r.z + (0.75 - r.z) * a - 0.75 * b);
-      if (r.t < 1 && !this.calm) this.fx.emit({ kind: GLOW, at: r.o.position, size: [0.35 + big * 0.35, 0.1], life: 0.12, hot: [1.6, 1.1, 0.5] });
-      if (was < 1 && r.t === 1) {
-        this.recoilV -= 1.3; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.34);
-        this.fx.burst(12, () => ({ kind: PUFF, at: { x: rand(0.1, 0.6), y: AXIS + spread(0.2), z: 0.15 }, v: [spread(0.6), rand(-0.2, 0.6), rand(0.4, 1.8)], size: [0.05, rand(0.15, 0.4)], life: rand(0.4, 0.9), tint: STEAM, alpha: 0.4, drag: 2.5 }));
-        this.sparks({ x: 0.3, y: AXIS, z: 0.2 }, 14, 1, 4, 1, 0.7, 0.01);
-      }
+    const r = this.round, l = this.loader;
+    if (r && l && r.t < 1) {
+      const was = r.t, rate = (r.done ? (r.fast ? 4 : 1) : 2) / LOAD_TIME;
+      r.t += clamp(r.goal - r.t, -2 * rate * real, rate * real);
+      const tail = l.pose(r.t);
+      for (const [cue, at] of Object.entries(CUES)) if (was < at && r.t >= at) this.onLoad(cue as LoadCue);
+      // 電樞擦着導軌入膛
+      if (!this.calm && r.t > 0.58 && r.t < 0.77 && r.t > was) this.every('scrape', 46, real, () => this.sparks({ x: -0.36 * SCALE, y: AXIS + (rand() < 0.5 ? 0.13 : -0.13), z: 0.06 }, 1, -1, 2.4, 0.7, 0.35, 0.007));
+      if (r.t >= 1 && tail) {
+        this.onLoad('lock');
+        this.recoilV -= 0.9; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.3);
+        if (!this.calm) this.fx.burst(12, () => ({ kind: PUFF, at: { x: rand(-0.4, -0.2), y: AXIS + spread(0.2), z: 0.2 }, v: [spread(0.6), rand(-0.2, 0.6), rand(0.4, 1.4)], size: [0.04, rand(0.12, 0.3)], life: rand(0.4, 0.9), tint: STEAM, alpha: 0.35, drag: 2.5 }));
+      } else if (r.t <= 0 && !r.goal) this.unload(); // 推桿放回原位
     }
-    if (this.round && this.round.t === 1) this.round.o.position.x += this.recoil * 0.1;
     const was = this.sinceBreaker, at = this.build && layout(this.build);
     this.sinceBreaker += real;
     if (this.closed && at && !this.calm) {
@@ -495,6 +528,7 @@ export class Stage {
 
   /** 播放一炮；動畫跑完後呼叫 hooks.end，鏡頭會停在目標前，直到 home() */
   play(shot: Shot, hooks: ShotHooks) {
+    this.unpeek();
     this.resetTarget();
     this.unload();
     this.stand(false);
@@ -792,6 +826,7 @@ export class Stage {
 
   /** 回到工作台 */
   home() {
+    this.unpeek();
     this.update = null;
     this.speed = this.pace = 1;
     this.freeze = this.punch = 0;
@@ -834,6 +869,14 @@ export class Stage {
       this.lookNow.lerp(this.look, k);
       this.camera.lookAt(this.lookNow);
       if (this.homing && this.camera.position.distanceTo(this.want) < 0.06) this.arrive();
+    } else if (this.peek) {
+      // 走得比裝彈稍早，鎖上之前已經開始轉回來
+      const c = this.peek, on = !!this.round && this.round.t < 0.9, d = 3.5 * this.wide(1.35), k = ease(c.k = clamp(c.k + (on ? 2.2 : -2.2) * real));
+      const eye = new T.Vector3(-0.62, AXIS - 0.12, 0.3), spot = eye.clone().add(new T.Vector3(-0.42, 0.42, 0.8).multiplyScalar(d));
+      this.camera.position.lerpVectors(c.pos, spot, k);
+      this.lookNow.lerpVectors(c.look, eye, k);
+      this.camera.lookAt(this.lookNow);
+      if (!on && c.k === 0) this.unpeek();
     } else this.orbit.update();
     const q = clamp(this.charge, 0, 1.4), pull = this.update || this.calm ? 0 : clamp(q) ** 2;
     if (!this.update) this.punch = -6 * pull - (this.armed && !this.calm ? 3 : 0);
@@ -850,7 +893,7 @@ export class Stage {
     this.trauma *= Math.exp(-rt0 * 3.4);
 
     // 陰影跟着鏡頭焦點
-    const focus = this.update || this.homing ? this.lookNow.x : this.orbit.target.x;
+    const focus = this.update || this.homing || this.peek ? this.lookNow.x : this.orbit.target.x;
     this.sun.target.position.set(focus, 0, 0);
     this.sun.position.set(focus - 9, 10, 9);
 

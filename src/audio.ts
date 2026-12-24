@@ -115,12 +115,22 @@ export function whoosh(power: number) {
   tone(260, 520 + 500 * power, 0.85, 0.06, 'sawtooth');
 }
 // ---------- 開炮儀式 ----------
-/** 彈芯滑入，炮閂鎖上 */
-export function load(rank: number) {
-  noise(0.45, 0.3, 900, 2600, { type: 'bandpass', q: 1.5, attack: 0.25 });
-  tone(70 - 8 * rank, 34, 0.35, 1, 'sine', 0.52, 0.2); noise(0.07, 0.9, 3500, 500, { delay: 0.52, wet: 0.35 });
-  for (const [f, v] of [[310, 0.25], [742, 0.16], [1290, 0.08]]) tone(f, f * 0.96, 0.4 + 0.15 * rank, v, 'triangle', 0.52, 0.4);
-  noise(0.04, 0.6, 5000, 1500, { delay: 0.65 }); tone(190, 120, 0.1, 0.5, 'triangle', 0.65);
+/** 裝彈每一步：開閂、放上托盤、入膛、關閂、鎖緊 */
+export function load(cue: 'open' | 'set' | 'ram' | 'shut' | 'lock', tier: number) {
+  const low = 1 - 0.18 * (tier - 1);
+  if (cue === 'open') { noise(0.05, 0.5, 4000, 900, { wet: 0.3 }); tone(240 * low, 150, 0.09, 0.4, 'triangle'); noise(0.3, 0.22, 700, 1700, { type: 'bandpass', q: 2, attack: 0.08, delay: 0.04, wet: 0.2 }); if (tier > 2) tone(180, 520, 0.8, 0.05, 'sawtooth', 0.1); }
+  if (cue === 'set') { noise(0.05, 0.55, tier < 2 ? 1400 : 3600, 500, { wet: 0.3 }); tone((tier < 2 ? 190 : 420) * low, 120, 0.12, 0.45, 'triangle', 0, 0.25); }
+  if (cue === 'ram') {
+    noise(0.42, 0.34, 900, 3000, { type: 'bandpass', q: 1.6, attack: 0.3, wet: 0.2 });
+    if (tier === 2) for (let i = 0; i < 9; i++) { noise(0.02, 0.3, 5000, 2000, { delay: i * 0.045 }); tone(620, 400, 0.03, 0.12, 'square', i * 0.045); }
+    if (tier > 2) tone(140, 620, 0.42, 0.09, 'sawtooth');
+  }
+  if (cue === 'shut') noise(0.12, 0.3, 1600, 700, { type: 'bandpass', q: 2, attack: 0.05 });
+  if (cue === 'lock') {
+    tone(70 - 8 * tier, 34, 0.35, 0.95, 'sine', 0, 0.2); noise(0.07, 0.85, 3500, 500, { wet: 0.35 });
+    for (const [f, v] of [[310, 0.25], [742, 0.16], [1290, 0.08]]) tone(f * low, f * low * 0.96, 0.4 + 0.15 * tier, v, 'triangle', 0, 0.4);
+    noise(0.04, 0.55, 5000, 1500, { delay: 0.12 }); tone(190, 120, 0.1, 0.45, 'triangle', 0.12);
+  }
 }
 /** 合閘：一下重擊，之後變壓器嗡嗡聲 */
 export function breaker(rank: number) {

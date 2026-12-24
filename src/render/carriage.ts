@@ -100,23 +100,27 @@ function hull(c: Ctx, o: { door: Door; t: number; chamfer: number; flare?: numbe
 
 // ---------- 炮塔：斜面裝甲包住炮尾和整形器，炮管由前面的窄縫伸出 ----------
 /** poly 是側面輪廓，由後下角順時針數；gull：側甲揭起；slide：側甲向後滑 */
-function house(c: Ctx, poly: P2[], o: { w: number; bevel: number; open: 'gull' | 'slide' | 'out'; board: [number, number, number, number]; roof?: (y: number, x0: number, x1: number) => T.Object3D[] }) {
+function house(c: Ctx, poly: P2[], o: { w: number; bevel: number; open: 'gull' | 'slide' | 'drop'; board: [number, number, number, number]; roof?: (y: number, x0: number, x1: number) => T.Object3D[] }) {
   const { k, h, d, deck } = c, W = Math.max(o.w, d + 0.24), slot = d + 0.09, t = 0.07, top = Math.max(...poly.map((p) => p[1]));
   k.zone = 'shaper';
+  // 炮塔尾門：連斜面一塊向背面打開，彈芯和推桿由這裡進出
+  const rear: T.Object3D[] = [];
   poly.forEach((p, i) => {
     const q = poly[i + 1];
     if (!q) return;
     const flat = p[1] > top - 0.01 && q[1] > top - 0.01, fwd = q[1] < p[1];
     if (flat) { k.hinge(0.3, [q[0], top, 0], { r: [0, 0, -0.3] }, [slab(p, q, -W, W, t, S.main), ...(o.roof?.(top, p[0], q[0]) ?? [])]); return; }
-    if (!fwd || q[0] < 0.05) { k.add(slab(p, q, -W, W, t, S.main)); return; }
+    if (!fwd) { rear.push(slab(p, q, -W, W, t, S.main)); return; }
+    if (q[0] < 0.05) { k.add(slab(p, q, -W, W, t, S.main)); return; }
     // 前斜面：炮管以上是整塊，以下分左右兩塊
     const y = h + 0.12, cut = p[1] > y ? Math.min(1, (p[1] - y) / (p[1] - q[1])) : 0, m: P2 = [p[0] + (q[0] - p[0]) * cut, p[1] + (q[1] - p[1]) * cut];
     if (cut > 0) k.add(slab(p, m, -W, W, t, S.main));
     if (cut < 1) k.add(slab(m, q, slot, W, t, S.main), slab(m, q, -W, -slot, t, S.main), ...mirror(slot + 0.02).map((z) => slab(m, q, z - 0.02, z + 0.02, 0.16, S.trim)));
   });
+  k.hinge(0.24, [poly[1][0], 0, -W], { r: [0, 1.95, 0] }, rear);
   for (const s of [1, -1]) {
-    const z = s * (W + 0.02 + o.bevel), to: { r?: V3; p?: V3 } = o.open === 'gull' ? { r: [-s * 1.15, 0, 0], p: [0, 0.05, 0] } : o.open === 'slide' ? { p: [-1.05, 0, s * 0.12] } : { p: [0, 0, s * 0.42] };
-    const inner = k.hinge(0.28, [0, top, s * W], to, [cheek(poly, z, 0.03, o.bevel, S.main), ...(s > 0 ? [box([o.board[2] * 0.9, 0.035, 0.03], S.second, [o.board[0] + o.board[2] / 2, o.board[1] - o.board[3] - 0.05, z + o.bevel + 0.02])] : [])]);
+    const z = s * (W + 0.02 + o.bevel), to: { r?: V3; p?: V3 } = o.open === 'gull' ? { r: [-s * 2.45, 0, 0], p: [0, 0.05, 0] } : o.open === 'slide' ? { p: [1.5, 0, s * 0.12] } : { r: [s * 1.4, 0, 0] };
+    const inner = k.hinge(0.28, [0, o.open === 'drop' ? deck : top, s * W], to, [cheek(poly, z, 0.03, o.bevel, S.main), ...(s > 0 ? [box([o.board[2] * 0.9, 0.035, 0.03], S.second, [o.board[0] + o.board[2] / 2, o.board[1] - o.board[3] - 0.05, z + o.bevel + 0.02])] : [])]);
     if (s > 0) k.boards.unshift({ host: inner, x: o.board[0], y: o.board[1], z: z + o.bevel + 0.022, w: o.board[2], h: o.board[3] });
   }
   k.add(...mirror(W - 0.05).map((z) => box([0.1, 0.1, 0.1], M.lamp, [poly[0][0] + 0.12, deck + 0.12, z])));
@@ -203,7 +207,8 @@ const CARRIAGES: Record<string, (c: Ctx) => void> = {
     recuperator(c);
     for (const z of mirror(half + 0.09)) k.add(box([front - rear + 0.5, 0.05, 0.22], S.main, [(front + rear) / 2, ground + 0.03, z]), box([front - rear + 0.5, 0.2, 0.05], S.main, [(front + rear) / 2, ground + 0.14, z]), box([front - rear + 0.5, 0.05, 0.22], S.main, [(front + rear) / 2, ground + 0.25, z]));
     // 炮尾防滾架
-    for (const x of [-1.35, -0.32]) k.add(...mirror(half - 0.12).map((z) => box([0.09, h + 0.35 - deck, 0.09], S.main, [x, (h + 0.35 + deck) / 2, z])), box([0.09, 0.09, 2 * half - 0.15], S.main, [x, h + 0.35, 0]));
+    // 正面那側留空，彈芯由那裡送入
+    for (const x of [-1.35, -0.26]) k.add(...(x > -1 ? mirror(half - 0.12) : [0.12 - half]).map((z) => box([0.09, h + 0.35 - deck, 0.09], S.main, [x, (h + 0.35 + deck) / 2, z])), box([0.09, 0.09, 2 * half - 0.15], S.main, [x, h + 0.35, 0]));
     k.add(...mirror(half - 0.12).map((z) => box([1.12, 0.09, 0.09], S.main, [-0.835, h + 0.35, z])));
     const n = Math.max(2, Math.round((len - 1.3) / 0.62));
     range(n).forEach((i) => {
@@ -221,8 +226,9 @@ const CARRIAGES: Record<string, (c: Ctx) => void> = {
     for (const i of range(wheels)) for (const z of mirror(half + 0.1)) k.add(...tyre(rear + 0.42 + i * 0.68, ground + 0.3, z, 0.3), box([0.6, 0.04, 0.26], S.trim, [rear + 0.42 + i * 0.68, ground + 0.64, z]));
     for (const s of [1, -1]) k.add(...outrigger(c, front - 0.18, s, 0.42));
     k.add(box([0.7, 0.1, 0.5], S.trim, [rear - 0.3, ground + 0.55, 0]), cyl(0.09, 0.2, S.iron, [rear - 0.55, ground + 0.62, 0]));
-    house(c, [[-1.4, deck], [-1.4, h * 0.5], [-1.22, h + 0.12], [-0.5, h + 0.12], [-0.36, h * 0.6], [-0.36, deck]], { w: half - 0.18, bevel: 0.05, open: 'gull', board: [-1.26, h * 0.35, 0.8, 0.5] });
-    k.add(...mirror(half - 0.3).flatMap((z) => [cyl(0.05, 0.75, S.iron, [-1.55, deck + 0.75, z], 'y', 0.05, 10), cyl(0.065, 0.3, S.trim, [-1.55, deck + 0.6, z], 'y', 0.065, 10)]));
+    house(c, [[-1.4, deck], [-1.4, h * 0.5], [-1.22, h + 0.12], [-0.24, h + 0.12], [-0.1, h * 0.6], [-0.1, deck]], { w: half - 0.18, bevel: 0.05, open: 'gull', board: [-1.26, h * 0.35, 0.8, 0.5] });
+    // 排氣管只放背面，正面要送彈
+    k.add(...[0.3 - half].flatMap((z) => [cyl(0.05, 0.75, S.iron, [-1.55, deck + 0.75, z], 'y', 0.05, 10), cyl(0.065, 0.3, S.trim, [-1.55, deck + 0.6, z], 'y', 0.065, 10)]));
     jacket(c, { x0: 0.75, x1: len * 0.88, seg: 0.95, shape: 'round', open: 'slide', t: 0.04, ring: S.second });
   },
   /** 重型陣地炮：四腳外撐，角形炮塔 */
@@ -231,7 +237,7 @@ const CARRIAGES: Record<string, (c: Ctx) => void> = {
     hull(c, { door: 'out', t: 0.06, chamfer: 0.12 });
     cradle(c);
     for (const s of [1, -1]) for (const x of [rear + 0.25, front - 0.2]) k.add(...outrigger(c, x, s, 0.6));
-    house(c, [[-1.38, deck], [-1.52, -0.1], [-1.2, h + 0.24], [-0.1, h + 0.24], [0.62, h * 0.2], [0.5, deck]], { w: half - 0.1, bevel: 0.09, open: 'out', board: [-1.2, h * 0.5, 1.15, 0.62], roof: (y, a, b) => [box([(b - a) * 0.55, 0.06, half * 0.7], S.trim, [(a + b) / 2, y + 0.02, 0]), box([(b - a) * 0.4, 0.03, 0.07], M.lamp, [(a + b) / 2, y + 0.06, 0])] });
+    house(c, [[-1.38, deck], [-1.52, -0.1], [-1.2, h + 0.24], [-0.1, h + 0.24], [0.62, h * 0.2], [0.5, deck]], { w: half - 0.1, bevel: 0.09, open: 'drop', board: [-1.2, h * 0.5, 1.15, 0.62], roof: (y, a, b) => [box([(b - a) * 0.55, 0.06, half * 0.7], S.trim, [(a + b) / 2, y + 0.02, 0]), box([(b - a) * 0.4, 0.03, 0.07], M.lamp, [(a + b) / 2, y + 0.06, 0])] });
     jacket(c, { x0: 0.85, x1: len * 0.8, seg: 0.95, shape: 'octa', open: 'slide', t: 0.05, ring: S.trim });
   },
   /** 要塞炮：混凝土炮座、低身楔形炮塔 */
