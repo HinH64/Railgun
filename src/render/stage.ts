@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { SLOTS, idOf, type Build, type Slot, tierOf } from '../sim/parts';
 import type { Shot } from '../sim/game';
 import type { Target } from '../sim/targets';
-import { Bolts, Chips, Domes, GLOW, PUFF, Particles, STREAK, machCone, noiseTex, rand, spread, type V } from './fx';
+import { Bolts, Chips, Domes, GLOW, PUFF, Particles, Plume, STREAK, machCone, noiseTex, rand, spread, type V } from './fx';
 import { isSoft } from '../sim/targets';
 import { AXIS, SCALE, breakerKey, buildBreaker, buildCables, buildLoader, buildLocks, buildMeter, buildSlot, feedPath, layout, loaderKey, locksKey, meterKey, railLength, slotKey, slugMesh, slugSize } from './gun';
 import { M, box, cyl, group, dispose } from './kit';
@@ -19,8 +19,10 @@ import type { Fume } from './power';
 import { buildTarget, type TargetModel } from './target';
 
 const TARGET_X = 44, CLIFF_X = 86;
+/** 靶道旁邊的低機位 */
+const PASS_X = 20;
 const HAZE = '#f0cfa0';
-const SAND: [number, number, number] = [0.72, 0.47, 0.26], SMOKE: [number, number, number] = [0.11, 0.09, 0.075], STEAM: [number, number, number] = [0.85, 0.76, 0.66];
+const SAND: [number, number, number] = [0.72, 0.47, 0.26], SMOKE: [number, number, number] = [0.11, 0.09, 0.075], SOOT: [number, number, number] = [0.06, 0.048, 0.042], STEAM: [number, number, number] = [0.85, 0.76, 0.66];
 const CYAN: [number, number, number] = [1.6, 5, 6], AMBER: [number, number, number] = [7, 2.6, 0.7];
 const clamp = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = (x: number) => x * x * (3 - 2 * x);
@@ -31,7 +33,7 @@ export type PowerCue = 'throw' | 'phase' | 'contact';
 const THROW_TIME = [1.3, 1.2, 1.7];
 /** 自動裝彈要幾多秒 */
 const LOAD_TIME = 2.5;
-export interface ShotHooks { trigger(): void; rail(): void; launch(): void; near(): void; impact(): void; depth(mm: number): void; layer(index: number): void; burst(): void; far(): void; end(): void }
+export interface ShotHooks { trigger(): void; rail(): void; launch(): void; pass(): void; chase(): void; slow(): void; impact(): void; depth(mm: number): void; layer(index: number): void; burst(): void; far(): void; end(): void }
 
 type Peek = 'breech' | 'switch' | 'muzzle';
 const ARM_TIME = [1.2, 1.4, 1.7];
@@ -68,6 +70,15 @@ export class Stage {
   private bolts = new Bolts();
   private domes = new Domes();
   private cone = machCone();
+  /** 彈芯後面的電漿尾流、炮口火舌 */
+  private wake = new Plume(-1, (u) => (0.35 + 0.65 * Math.min(1, u * 5)) * (1 - 0.55 * u));
+  private jet = new Plume(1, (u) => 0.28 + 1.1 * u ** 0.7 * (1 - 0.35 * u));
+  private jetting = { t: 9, len: 1, r: 1, x: 0 };
+  /** 拖着煙火飛開的碎片 */
+  private brands: { p: T.Vector3; v: T.Vector3; life: number; size: number }[] = [];
+  /** 爆光後光圈收細：四周變暗，火才顯得光 */
+  private iris = 0;
+  private scorch = new T.Mesh(new T.CircleGeometry(1, 28).rotateX(-Math.PI / 2), new T.ShaderMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, uniforms: { uA: { value: 0 }, uNoise: { value: noiseTex } }, vertexShader: 'varying vec2 p; void main(){ p = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }', fragmentShader: 'uniform float uA; uniform sampler2D uNoise; varying vec2 p; void main(){ float r = length(p), a = atan(p.y, p.x), n = texture2D(uNoise, vec2(a * .8, r * .25)).r, m = texture2D(uNoise, p * .7).r; gl_FragColor = vec4(.05, .035, .025, uA * smoothstep(1., .15, r + (n - .5) * .9) * (.55 + .7 * m)); }' }));
   private post: Post;
   private flash = new T.PointLight('#ffc890', 0, 60, 1.3);
   private ember = new T.PointLight('#ff8a3c', 0, 14, 1.6);
@@ -146,7 +157,8 @@ export class Stage {
     this.beacon.position.set(-0.6, 0, -1.6);
     this.beacon.scale.y = 1.3;
     this.gun.add(this.beacon);
-    this.scene.add(this.alarm, sun, sun.target, this.flash, this.ember, this.fx.mesh, this.chips.mesh, this.bolts.mesh, this.domes.group, this.cone);
+    this.scene.add(this.alarm, sun, sun.target, this.flash, this.ember, this.fx.mesh, this.chips.mesh, this.bolts.mesh, this.domes.group, this.cone, this.wake.mesh, this.jet.mesh, this.scorch);
+    this.scorch.visible = false;
     this.post = new Post(this.renderer, this.scene, this.camera);
 
     this.scenery();
@@ -592,6 +604,7 @@ export class Stage {
     this.resetTarget();
   }
   private resetTarget() {
+    this.scorch.visible = false;
     if (this.target) dispose(this.target.group);
     this.chips.clear();
     this.target = buildTarget(this.targetDef!);
@@ -632,6 +645,23 @@ export class Stage {
     if (this.calm) { this.white = Math.min(0.25, white); return; }
     this.trauma = Math.min(1, this.trauma + shake); this.white = Math.max(this.white, white); this.punch += punch;
   }
+  /** 燒着的碎片：拖着火和煙拋物線飛開 */
+  private hurl(at: V, n: number, dir: number, speed: number, size: number) {
+    if (this.calm) return;
+    for (let i = 0; i < n; i++) { const a = rand(Math.PI * 2), o = rand(0.25, 0.9), v = speed * rand(0.55, 1.1); this.brands.push({ p: new T.Vector3(at.x, at.y, at.z), v: new T.Vector3(dir * v * (1 - o * 0.5), Math.abs(Math.sin(a)) * v * o * 0.9 + speed * 0.22, Math.cos(a) * v * o), life: rand(0.8, 1.7), size: size * rand(0.6, 1.3) }); }
+    if (this.brands.length > 26) this.brands.splice(0, this.brands.length - 26);
+  }
+  private smoulder(dt: number) {
+    this.brands = this.brands.filter((b) => (b.life -= dt) > 0);
+    this.brands.forEach((b, i) => {
+      const was = b.p.clone();
+      b.v.y -= 9.8 * dt; b.v.multiplyScalar(Math.exp(-dt * 0.5)); b.p.addScaledVector(b.v, dt);
+      if (b.p.y < -0.12 && b.v.y < 0) { b.p.y = -0.12; b.v.y *= -0.35; b.v.x *= 0.6; b.v.z *= 0.6; }
+      const heat = clamp(b.life * 0.9);
+      this.every('brand' + (i % 26), 5, was.distanceTo(b.p), () => { const q = was.clone().lerp(b.p, rand()); this.fx.emit({ kind: PUFF, at: { x: q.x, y: q.y, z: q.z }, v: [spread(0.3), rand(0.1, 0.5), spread(0.3)], size: [b.size * 0.9, b.size * rand(2.4, 4)], life: rand(0.6, 1.3), heat: heat * 0.55, cool: 6, tint: SOOT, alpha: 0.5, drag: 1.5, gravity: -0.4 }); });
+      this.every('coal' + (i % 26), 60, dt, () => this.fx.emit({ kind: GLOW, at: { x: b.p.x, y: b.p.y, z: b.p.z }, size: [b.size * 1.1, b.size * 0.8], life: 0.04, hot: [3 * heat, 1.2 * heat, 0.3 * heat] }));
+    });
+  }
   /** 沿地面向外推開的沙塵環 */
   private dustRing(at: V, n: number, speed: number, size: number) {
     this.fx.burst(n, (i) => { const a = (i / n) * Math.PI * 2 + rand(0.2), v = speed * rand(0.6, 1.2);
@@ -643,7 +673,7 @@ export class Stage {
       return { kind: STREAK, at, v: [dir * v * (1 - r * 0.4), Math.sin(a) * v * r + 0.8, Math.cos(a) * v * r], size: [size * rand(0.6, 1.5), 0.004], life: rand(0.25, 1.1), heat: heat * rand(0.6, 1), cool: 0.8, drag: 1.1, gravity: 8 }; });
   }
   private fire(at: V, n: number, v: () => [number, number, number], size: number, life: number, heat = 0.95) {
-    this.fx.burst(n, () => ({ kind: PUFF, at: { x: at.x + spread(size * 0.4), y: at.y + spread(size * 0.4), z: at.z + spread(size * 0.4) }, v: v(), size: [size * 0.3, size * rand(0.7, 1.5)], life: life * rand(0.6, 1.3), heat: heat * rand(0.75, 1), cool: 3.4, tint: SMOKE, alpha: 0.7, drag: 3.2, gravity: -0.7 }));
+    this.fx.burst(n, () => ({ kind: PUFF, at: { x: at.x + spread(size * 0.4), y: at.y + spread(size * 0.4), z: at.z + spread(size * 0.4) }, v: v(), size: [size * 0.3, size * rand(0.7, 1.5)], life: life * rand(0.8, 1.9), heat: heat * (0.32 + 0.62 * Math.random() ** 0.8), cool: 5, tint: SOOT, alpha: 0.86, drag: 3.2, gravity: -0.9 }));
   }
   private debris(at: V, n: number, dir: number, speed: number, size: number, color: string, stretch = 1) {
     for (let i = 0; i < n; i++) { const v = speed * rand(0.3, 1.1); this.chips.emit({ x: at.x, y: at.y + spread(0.2), z: at.z + spread(0.2) }, [dir * v * rand(0.4, 1), spread(v * 0.6) + v * 0.35, spread(v * 0.7) + v * 0.1], size * rand(0.5, 1.3), color, stretch); }
@@ -651,15 +681,31 @@ export class Stage {
 
   /** 各種目標自己的碎屑：汽水、瓜汁、木屑、紙碎、隔熱棉、混凝土粉…… dir 為 ±1，n 是份量 */
   private splash(id: string, at: V, dir: number, P: number, n: number) {
-    const wet = (count: number, tint: [number, number, number], size: number, speed: number, alpha = 0.85) => this.fx.burst(count * n, () => ({ kind: PUFF, at, v: [dir * rand(0.5, speed), rand(-1, speed * 0.8), spread(speed * 0.8)], size: [0.06, size * rand(0.5, 1.4)], life: rand(0.45, 1.2), tint, alpha, drag: 1.5, gravity: 7 }));
+    // 液體：一束高速水線帶住細水珠，外面只有薄薄一層霧
+    const wet = (count: number, tint: [number, number, number], size: number, speed: number) => {
+      const shade = (k: number): [number, number, number] => [tint[0] * k, tint[1] * k, tint[2] * k];
+      this.fx.burst(count * 2 * n, () => { const o = Math.random() ** 1.5, a = rand(6.3), v = speed * rand(0.5, 1.9); return { kind: PUFF, at, v: [dir * v * (1 - o * 0.6), Math.sin(a) * v * o * 0.8 + 1.2, Math.cos(a) * v * o * 0.8], size: [size * rand(0.1, 0.3), size * rand(0.05, 0.16)], life: rand(0.5, 1.2), tint: shade(rand(0.6, 1.15)), alpha: 1, drag: 0.7, gravity: 9 }; });
+      this.fx.burst(count * 0.7 * n, () => { const a = rand(6.3), v = speed * rand(0.8, 2.2), o = rand(0.1, 0.55); return { kind: STREAK, at, v: [dir * v, Math.sin(a) * v * o + 1, Math.cos(a) * v * o], size: [0.02, 0.006], life: rand(0.2, 0.5), hot: shade(0.8), cool: 1, drag: 1, gravity: 9 }; });
+      this.fx.burst(count * 0.3 * n, () => ({ kind: PUFF, at, v: [dir * rand(1, speed), spread(speed * 0.4), spread(speed * 0.4)], size: [0.1, size * rand(1.2, 2.6)], life: rand(0.4, 1), tint, alpha: 0.22, drag: 2.6, gravity: 2 }));
+    };
     const dust = (count: number, tint: [number, number, number], size: number) => this.fx.burst(count * n, () => ({ kind: PUFF, at, v: [dir * rand(0.5, 6), spread(4), spread(4)], size: [0.14, size * rand(0.5, 1.4)], life: rand(0.7, 1.7), tint, alpha: 0.5, drag: 2.4 }));
-    if (id === 'can') wet(44, [0.92, 0.74, 0.5], 0.3, 7 + 2 * P);
-    else if (id === 'melon') { wet(60, [0.72, 0.09, 0.06], 0.42, 7 + 5 * P); this.debris(at, 34 * n, dir, 6 + 5 * P, 0.09, '#d8402f'); this.debris(at, 10 * n, dir, 6, 0.03, '#2a1b16'); this.debris(at, 8 * n, dir, 6 + 4 * P, 0.07, '#4f8a3c'); }
+    if (id === 'can') wet(56, [0.42, 0.2, 0.09], 0.42, 5 + 4 * P);
+    else if (id === 'melon') { wet(60, [0.72, 0.09, 0.06], 0.6, 5 + 5 * P); this.debris(at, 34 * n, dir, 6 + 5 * P, 0.09, '#d8402f'); this.debris(at, 10 * n, dir, 6, 0.03, '#2a1b16'); this.debris(at, 8 * n, dir, 6 + 4 * P, 0.07, '#4f8a3c'); }
     else if (id === 'paper') { this.debris(at, 34 * n, dir, 5 + 5 * P, 0.07, '#c8985c', 1.6); dust(8, [0.72, 0.55, 0.36], 0.5); }
     else if (id === 'wood') { this.debris(at, 32 * n, dir, 7 + 4 * P, 0.075, '#d79a5c', 3.2); dust(18, [0.75, 0.55, 0.34], 0.9); }
     else if (id === 'fridge') { this.debris(at, 26 * n, dir, 6 + 6 * P, 0.09, '#efe3c0'); this.debris(at, 16 * n, dir, 8 + 5 * P, 0.07, '#8fcabb'); dust(14, [0.9, 0.86, 0.74], 0.8); }
     else if (id === 'safe') { this.debris(at, 26 * n, dir, 6 + 7 * P, 0.1, '#a9a298'); dust(26, [0.66, 0.62, 0.56], 1.3); }
     else this.debris(at, (24 + 30 * P) * n, dir, 7 + 9 * P, 0.06 + 0.05 * P, id === 'ceramic' ? '#e9e2d3' : id === 'steel' ? '#7f8f96' : '#5b6358');
+  }
+
+  /** 彈芯低飛：衝擊波把兩邊沙地犁起成兩道牆 */
+  private furrow(a: number, b: number, P: number) {
+    this.every('furrow', 5 * (0.35 + P), b - a, () => { const x = rand(a, b); for (const q of [-1, 1]) this.fx.emit({ kind: PUFF, at: { x, y: -0.08, z: q * rand(0.08, 0.4) }, v: [rand(3, 12) * P, rand(1, 4.6) * P, q * rand(0.8, 3.6) * P], size: [0.12, rand(0.5, 1.3) * P + 0.08], life: rand(0.5, 1.3), tint: SAND, alpha: 0.66, drag: 2.1, gravity: 1.2 }); });
+    this.every('grit', 3 * P, b - a, () => this.chips.emit({ x: rand(a, b), y: -0.05, z: spread(0.5) }, [rand(2, 9) * P, rand(2, 6) * P, spread(5) * P], 0.035, '#b98258'));
+  }
+  private char(x: number, r: number, a: number) {
+    if (this.scorch.visible && (this.scorch.material.uniforms.uA.value as number) > a) { this.scorch.scale.x = Math.max(this.scorch.scale.x, x - this.scorch.position.x + r * 0.7); return; }
+    this.scorch.visible = true; this.scorch.position.set(x, -0.012, 0.2); this.scorch.scale.set(r, 1, r * 0.7); this.scorch.material.uniforms.uA.value = a;
   }
 
   /** 播放一炮；動畫跑完後呼叫 hooks.end，鏡頭會停在目標前，直到 home() */
@@ -693,7 +739,7 @@ export class Stage {
     const muzzle = railLength(shot.build), P = 0.22 + 0.78 * clamp(Math.log10(gun.kinetic + 1) / 6.2);
     const mach = gun.velocity / 343, id = target.id, soft = isSoft(target.layers[0].material);
     const heat = soft && id !== 'wood' ? 0 : clamp(0.28 + hit.impactVelocity / 1500), bore = Math.max(0.1, shape.r * scale * 1.45);
-    let phase: 'trigger' | 'rail' | 'exit' | 'flight' | 'near' | 'impact' | 'bounce' | 'after' = 'trigger', t = 0, layer = -1, ended = false, struck = false;
+    let phase: 'trigger' | 'rail' | 'exit' | 'pass' | 'flight' | 'near' | 'impact' | 'bounce' | 'after' = 'trigger', t = 0, layer = -1, ended = false, struck = false;
     const from = new T.Vector3(), v = new T.Vector3();
     const go = (p: typeof phase) => { phase = p; t = 0; from.copy(slug.position); };
     const finish = () => { if (!ended) { ended = true; hooks.end(); } };
@@ -722,6 +768,7 @@ export class Stage {
     };
     const bounced = hit.shieldRatio !== null && hit.shieldRatio < 1, end = model.spans.at(-1)![1], back = TARGET_X + toX(hit.depth);
 
+    const follow = () => { this.punch = 0; hooks.chase(); go('flight'); this.look.set(slug.position.x + 6, AXIS - 0.2, -0.5); this.want.set(slug.position.x - 1.6 - size, AXIS + 0.4, 1); this.cut(); };
     const camTarget = (orbit = 0) => {
       if (target.shield) { const d = 21 * this.wide(1.45); this.look.set(TARGET_X + 2.2, 5.2, 0); this.want.set(TARGET_X - d * 0.62, AXIS + 0.9, d * 0.74); return; }
       // 太長的一列裝不下，鏡頭跟着彈芯走
@@ -762,19 +809,23 @@ export class Stage {
           hooks.launch();
           this.blast = true;
           const m = { x: muzzle + 0.15, y: AXIS, z: 0 };
-          this.flashAt({ x: muzzle + 0.9, y: AXIS + 0.3, z: 1 }, 30 + 70 * P * P);
-          this.hit(0.45 + 0.5 * P, 0.3 + 0.35 * P, 6 * P);
-          this.flare = 0.7 * P;
+          this.flashAt({ x: muzzle + 0.9, y: AXIS + 0.5, z: 1.4 }, 26 + 60 * P * P, '#ffb060');
+          this.hit(0.45 + 0.5 * P, 0.45 + 0.4 * P, 6 * P);
+          this.flare = 0.35 * P; this.iris = 0.5 + 0.5 * P;
+          this.jetting = { t: 0, len: 1.4 + 6 * P, r: 0.3 + 0.75 * P, x: muzzle + 0.12 };
           this.post.shock(m, 7 * P + 2, 0.035 + 0.05 * P, 0.7);
           this.domes.pop(m, 1.6 + 4.5 * P, 0.55, 1.5);
           this.recoilV = -(2.4 + 9 * P) * (gun.forceLoad > 1 ? 1.5 : 1);
-          fx.emit({ kind: GLOW, at: m, size: [1.2 * P, 3 * P], life: 0.06, hot: [7, 4.4, 2], cool: 2 });
+          fx.emit({ kind: GLOW, at: m, size: [1 * P, 2.2 * P], life: 0.05, hot: [6, 3.6, 1.5], cool: 2 });
           // 主火舌、四邊側焰、後拖的煙
           fx.burst(26 + 60 * P, () => { const f = rand(4, 26) * P, r = rand(0.05, 0.22); const a = rand(6.3);
-            return { kind: PUFF, at: m, v: [f, Math.sin(a) * f * r, Math.cos(a) * f * r], size: [0.1 + 0.1 * P, (0.35 + 0.9 * Math.random()) * P], life: rand(0.35, 1), heat: rand(0.8, 1.05), cool: 3.6, tint: SMOKE, alpha: 0.62, drag: 3.6, gravity: -0.5 }; });
+            return { kind: PUFF, at: m, v: [f, Math.sin(a) * f * r, Math.cos(a) * f * r], size: [0.1 + 0.1 * P, (0.35 + 0.9 * Math.random()) * P], life: rand(0.5, 1.5), heat: 0.35 + 0.6 * Math.random() ** 0.8, cool: 5, tint: SOOT, alpha: 0.82, drag: 3.6, gravity: -0.5 }; });
+          // 煙圈：一個圓環向前滾
+          fx.burst(P > 0.3 ? 26 : 0, (i) => { const a = (i / 26) * Math.PI * 2, c = Math.cos(a), q = Math.sin(a); return { kind: PUFF, at: { x: m.x + 0.1, y: m.y + q * 0.28 * P, z: c * 0.28 * P }, v: [9 * P + 2, q * 3.4 * P, c * 3.4 * P], size: [0.12, rand(0.4, 0.6) * P + 0.12], life: rand(1, 1.5), heat: 0.55, cool: 4, tint: SMOKE, alpha: 0.6, drag: 2.2 }; });
+          if (P > 0.45) this.hurl(m, Math.round(9 * P), 1, 15 * P, 0.1);
           fx.burst(14 + 30 * P, () => { const a = (Math.floor(rand(4)) / 4) * Math.PI * 2 + Math.PI / 4 + spread(0.3), f = rand(2, 9) * P;
-            return { kind: PUFF, at: m, v: [rand(0.5, 2), Math.sin(a) * f, Math.cos(a) * f], size: [0.1, rand(0.3, 0.8) * P], life: rand(0.3, 0.8), heat: rand(0.6, 0.95), cool: 3, tint: SMOKE, alpha: 0.5, drag: 4 }; });
-          this.sparks(m, 60 + 150 * P, 1, 8 + 24 * P, 0.55, 1, 0.02);
+            return { kind: PUFF, at: m, v: [rand(0.5, 2), Math.sin(a) * f, Math.cos(a) * f], size: [0.1, rand(0.3, 0.8) * P], life: rand(0.4, 1.1), heat: rand(0.3, 0.85), cool: 4.5, tint: SOOT, alpha: 0.7, drag: 4 }; });
+          this.sparks(m, 40 + 110 * P, 1, 8 + 24 * P, 0.4, 1, 0.013);
           this.dustRing({ x: muzzle, y: 0, z: 0 }, 20 + 34 * P, 3 + 8 * P, 0.7 + P);
           this.stomp(6 + 14 * P, 1.6 + 3 * P);
           if (gun.forceLoad > 1) this.debris({ x: muzzle * 0.5, y: 0.4, z: 0.4 }, 16, 0.2, 5, 0.09, '#b4553a');
@@ -797,26 +848,46 @@ export class Stage {
         if (!struck && k > 0.12 && slugId !== 'coin') { struck = true;
           for (const a of [0.8, 2.4, 3.9, 5.5]) this.chips.emit({ x: slug.position.x - size * 0.6, y: AXIS + Math.sin(a) * 0.12, z: Math.cos(a) * 0.12 }, [6, Math.sin(a) * 7, Math.cos(a) * 7], 0.12, '#cfd6d4', 1.9);
         }
-        if (k === 1) { this.punch = 0; hooks.near(); go('flight'); this.look.set(x + 5, AXIS - 0.15, -0.6); this.want.set(x - 2.6 - size, AXIS + 0.55, 1.5); this.cut(); }
-      } else if (phase === 'flight') {
-        // ---- 追尾鏡頭 ----
-        const k = clamp(t / 0.8), x1 = TARGET_X - size - 3.6, w = this.wide(1);
-        slug.position.x = from.x + (x1 - from.x) * (0.25 * k + 0.75 * k ** 2.2);
+        // 減少動態：略過急速甩鏡，直接跟在後面
+        if (k === 1 && this.calm) follow();
+        else if (k === 1) {
+          this.punch = 0; slug.position.x = PASS_X - 15; hooks.pass(); go('pass');
+          this.want.set(PASS_X, 0.3, 2.1 + 0.5 * this.wide(1)); this.look.set(PASS_X - 9, AXIS, 0); this.cut(); fx.clear(); this.brands = [];
+        }
+      } else if (phase === 'pass') {
+        // ---- 靶道旁邊的低機位：彈芯迎面衝來，一閃而過，沙浪隨後撲到 ----
+        const k = clamp(t / 0.42), was = slug.position.x;
+        slug.position.x = PASS_X - 15 + 27 * k;
         slug.rotation.x += rt * 16;
         this.pace = 1;
-        this.punch = 10 * P * k;
+        // 鏡頭甩過去追，永遠慢一線
+        const aim = slug.position.x - 0.9 * clamp((slug.position.x - PASS_X + 4) / 4);
+        this.look.set(aim, AXIS - 0.15, 0); this.lookNow.copy(this.look);
+        const by = Math.exp(-(((slug.position.x - PASS_X - 1) / 3.2) ** 2));
+        this.trauma = Math.max(this.trauma, this.calm ? 0 : (0.25 + 0.75 * P) * by);
+        this.punch = 9 * by;
+        if (was < PASS_X && slug.position.x >= PASS_X && !this.calm) { this.post.shock({ x: PASS_X, y: AXIS, z: 0 }, 2.5 + 3 * P, 0.03 + 0.05 * P, 0.5); this.domes.pop({ x: PASS_X, y: AXIS, z: 0 }, 1 + 2.4 * P, 0.4, 0.9); }
+        this.furrow(was, slug.position.x, P);
+        if (k === 1) follow();
+      } else if (phase === 'flight') {
+        // ---- 追尾鏡頭 ----
+        const k = clamp(t / 0.55), x1 = TARGET_X - size - 3.6, w = this.wide(1);
+        slug.position.x = from.x + (x1 - from.x) * (0.45 * k + 0.55 * k ** 1.8);
+        slug.rotation.x += rt * 16;
+        this.pace = 1;
+        this.punch = 8 + 14 * P * k;
         this.look.set(slug.position.x + 6, AXIS - 0.2 + 0.2 * k, -0.7 + 0.5 * k);
-        this.want.set(slug.position.x - (2.6 + size) * w ** 0.5, AXIS + 0.5 - 0.15 * k, 1.35 * w ** 0.4);
+        this.want.set(slug.position.x - (1.7 + size) * w ** 0.5, AXIS + 0.42 - 0.18 * k, 0.95 * w ** 0.4);
         this.camera.position.x = this.want.x + (this.camera.position.x - this.want.x) * 0.2; this.lookNow.x = this.look.x;
-        this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.12 + 0.2 * P * k);
+        this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.2 + 0.28 * P * k);
         const moved = slug.position.x - x;
-        this.every('wake', 2.6 * (0.4 + P), moved, () => { const px = x + rand(moved); for (const q of [-1, 1]) fx.emit({ kind: PUFF, at: { x: px - 0.6, y: -0.05, z: q * rand(0.1, 0.5) }, v: [rand(2, 7), rand(0.6, 2.6) * P, q * rand(1, 4.5) * P], size: [0.12, rand(0.6, 1.5) * P], life: rand(0.5, 1.5), tint: SAND, alpha: 0.5, drag: 1.9 }); });
+        this.furrow(x, slug.position.x, P);
         this.every('trail', 5, moved, () => fx.emit({ kind: PUFF, at: { x: x + rand(moved) - size, y: AXIS + spread(0.05), z: spread(0.05) }, size: [0.07, 0.3 * P], life: rand(0.25, 0.6), heat: 0.55 * P, cool: 2.4, tint: STEAM, alpha: 0.3 }));
-        this.every('lines', 90, rt, () => { const a = rand(6.3), r = rand(1, 3.4); fx.emit({ kind: STREAK, at: { x: slug.position.x + rand(4, 16), y: Math.max(0.05, AXIS + Math.sin(a) * r), z: Math.cos(a) * r }, v: [-34, 0, 0], size: [0.009, 0.004], life: 0.3, hot: [0.9, 0.8, 0.6], cool: 0.4 }); });
-        if (k === 1) { go('near'); camTarget(); this.cut(); }
+        this.every('lines', 220, rt, () => { const a = rand(6.3), r = rand(0.7, 3.4); fx.emit({ kind: STREAK, at: { x: slug.position.x + rand(3, 16), y: Math.max(0.05, AXIS + Math.sin(a) * r), z: Math.cos(a) * r }, v: [-52, 0, 0], size: [0.008, 0.004], life: 0.24, hot: [1.1, 0.95, 0.7], cool: 0.4 }); });
+        if (k === 1) { hooks.slow(); go('near'); camTarget(); this.cut(); fx.clear(); }
       } else if (phase === 'near') {
         // ---- 觸靶前一刻 ----
-        const k = clamp(t / 0.4);
+        const k = clamp(t / 0.32);
         slug.position.x = from.x + (TARGET_X - size - 0.02 - from.x) * k ** 1.5;
         slug.rotation.x += rt * 6;
         this.pace = 0.16;
@@ -826,9 +897,10 @@ export class Stage {
         if (k === 1) {
           hooks.impact();
           const m = { x: TARGET_X - 0.05, y: AXIS, z: 0.05 };
-          this.flashAt({ x: TARGET_X - 1, y: AXIS + 0.3, z: 1.4 }, (soft ? 12 : 25) + (soft ? 25 : 90) * P * P, bounced ? '#ff9a70' : '#ffd0a0');
-          this.hit(0.4 + 0.55 * P, soft ? 0.12 : 0.25 + 0.35 * P, 7 * P);
-          this.flare = soft ? 0.15 : 0.55 * P;
+          this.flashAt({ x: TARGET_X - 1, y: AXIS + 0.3, z: 1.4 }, (soft ? 10 : 22) + (soft ? 18 : 60) * P * P, bounced ? '#ff9a70' : '#ffb870');
+          this.hit(0.4 + 0.55 * P, soft ? 0.12 : 0.4 + 0.4 * P, 7 * P);
+          this.flare = soft ? 0.1 : 0.28 * P; this.iris = soft ? 0.25 : 0.55 + 0.45 * P;
+          if (!soft) { this.char(TARGET_X - 0.4, 1 + 2.6 * P, 0.45 + 0.4 * P); if (P > 0.4) this.hurl(m, Math.round(11 * P), -1, 13 * P, 0.11); }
           this.post.shock(m, 5 * P + 1.5, 0.03 + 0.05 * P, 0.65);
           this.dustRing({ x: TARGET_X - 0.2, y: 0, z: 0.5 }, 14 + 20 * P, 2 + 5 * P, 0.5 + 0.7 * P);
           this.stop(0.09 + 0.07 * P);
@@ -848,9 +920,11 @@ export class Stage {
             this.splash(id, m, -1, P, 1);
           } else {
             // 濺射冠：熔融金屬向後反噴
-            fx.emit({ kind: GLOW, at: m, size: [0.7 * P, 2 * P], life: 0.1, hot: [7, 4.4, 2], cool: 2 });
+            fx.emit({ kind: GLOW, at: m, size: [0.6 * P, 1.6 * P], life: 0.07, hot: [6, 3.6, 1.5], cool: 2 });
+            // 濺射冠：薄薄一層白熱金屬沿面散開
+            fx.burst(50 * P, () => { const a = rand(6.3), v = rand(5, 13) * P; return { kind: STREAK, at: m, v: [-rand(0.2, 2.4), Math.sin(a) * v, Math.cos(a) * v], size: [0.022, 0.004], life: rand(0.15, 0.4), heat: 1.05, cool: 1, drag: 2 }; });
             this.domes.pop(m, 1 + 2.6 * P, 0.45, 1.3);
-            this.sparks(m, 70 + 150 * P, -1, 7 + 17 * P, 0.85, 1, 0.022);
+            this.sparks(m, 50 + 110 * P, -1, 7 + 19 * P, 0.6, 1, 0.014);
             this.fire(m, 14 + 26 * P, () => [-rand(1, 9) * P, spread(6) * P, spread(6) * P], 0.35 + 0.6 * P, 0.7);
             this.splash(id, m, -1, P, 0.4);
           }
@@ -901,15 +975,16 @@ export class Stage {
             const e = { x: back, y: AXIS, z: 0.1 };
             model.pierce(target.layers.length - 1, P);
             model.shatter(P);
-            this.flashAt({ x: back + 0.8, y: AXIS + 0.4, z: 1.3 }, soft ? 16 : 25 + 90 * P * P);
-            this.hit(0.5 + 0.5 * P, soft ? 0.08 : 0.25 + 0.4 * P, 8 * P);
-            this.flare = soft ? 0.1 : 0.5 * P;
+            this.flashAt({ x: back + 0.8, y: AXIS + 0.4, z: 1.3 }, soft ? 14 : 22 + 60 * P * P, '#ffb870');
+            this.hit(0.5 + 0.5 * P, soft ? 0.08 : 0.4 + 0.4 * P, 8 * P);
+            this.flare = soft ? 0.08 : 0.25 * P; this.iris = Math.max(this.iris, soft ? 0.2 : 0.5 + 0.5 * P);
             this.post.shock(e, 6 * P + 2, 0.035 + 0.045 * P, 0.7);
             this.domes.pop(e, 1.5 + 4 * P, 0.6, soft ? 0.4 : 1.4);
             if (soft) this.splash(id, e, 1, P, 1.6);
             else {
               this.sparks(e, 110 + 190 * P, 1, 9 + 22 * P, 0.7, 1.05, 0.024);
-              this.fire(e, 24 + 40 * P, () => [rand(1, 14) * P, spread(8) * P, spread(8) * P], 0.5 + 0.9 * P, 1);
+              this.fire(e, 24 + 40 * P, () => [rand(1, 14) * P, spread(8) * P, spread(8) * P], 0.5 + 0.9 * P, 1.1);
+              this.char(back + 0.6, 1.2 + 2.8 * P, 0.5 + 0.4 * P); this.hurl(e, Math.round(6 + 12 * P), 1, 6 + 12 * P, 0.12);
               this.splash(id, e, 1, P, 1);
               fx.emit({ kind: GLOW, at: e, size: [0.8, 3 * P], life: 0.12, hot: [7, 4.2, 1.8], cool: 2 });
             }
@@ -966,7 +1041,7 @@ export class Stage {
       }
       if (!v.equals(slug.position)) v.copy(slug.position);
       // 超音速才有激波錐，馬赫數越高越窄
-      this.cone.visible = mach > 1.05 && slug.visible && (phase === 'exit' || phase === 'flight' || phase === 'near');
+      this.cone.visible = mach > 1.05 && slug.visible && (phase === 'exit' || phase === 'pass' || phase === 'flight' || phase === 'near');
       if (this.cone.visible) {
         const open = Math.min(0.9, 1 / Math.sqrt(mach * mach - 1)), chase = phase === 'flight', l = chase ? 1.1 + P : 1.8 + 2.6 * P;
         this.cone.position.set(v.x + size + 0.12, AXIS, 0);
@@ -974,6 +1049,11 @@ export class Stage {
         const u = (this.cone.material as T.ShaderMaterial).uniforms;
         u.uA.value = (0.12 + 0.3 * P) * (chase ? 0.6 : 1); u.uT.value = this.clock;
       }
+      // 尾流：出膛最長，之後隨速度；觸靶就熄
+      const fly = phase === 'exit' || phase === 'pass' || phase === 'flight' || phase === 'near', tr = shape.r * scale;
+      this.wake.set({ x: v.x - size * 0.92, y: AXIS, z: v.z }, (phase === 'exit' ? 0.8 : 1.6) + 4 * P, tr * (0.75 + 0.4 * P) + 0.02, fly && slug.visible ? 0.25 + 0.6 * P : 0, 0.5 + 0.45 * P, this.clock, 0.16);
+      // 空氣摩擦：彈尖前面一點光
+      if (fly && P > 0.45) this.every('nose', 60, rt, () => fx.emit({ kind: GLOW, at: { x: v.x + size * 0.96, y: AXIS, z: 0 }, size: [tr * 2.6 + 0.12, tr * 1.6], life: 0.03, hot: [3.4 * P, 1.7 * P, 0.8 * P] }));
       if (phase !== 'after' || !hit.cleared) this.focus.set(v.x + (phase === 'flight' ? 9 : 0), AXIS, 0);
     };
     hooks.trigger();
@@ -991,7 +1071,8 @@ export class Stage {
     this.purge = this.calm ? 0 : 1.6;
     this.reset();
     if (this.slug) { dispose(this.slug); this.slug = null; }
-    this.cone.visible = false;
+    this.cone.visible = this.wake.mesh.visible = this.jet.mesh.visible = false;
+    this.jetting.t = 9; this.iris = 0; this.brands = [];
     this.ember.intensity = 0;
     this.fx.clear();
     this.resetTarget();
@@ -1087,14 +1168,18 @@ export class Stage {
 
     // ---- 特效與畫面 ----
     this.target?.update(dt, time);
+    this.smoulder(dt);
+    const j = this.jetting, jk = (j.t += dt) / 0.16;
+    this.jet.set({ x: j.x, y: AXIS, z: 0 }, j.len * (0.25 + 0.75 * ease(clamp(jk * 4))), j.r * (0.7 + 0.6 * clamp(jk)), jk < 1 ? 1 : 0, 1 - 0.45 * clamp(jk), this.clock, 0.05 + 0.75 * clamp(jk) ** 1.6);
     this.fx.update(dt);
     this.chips.update(dt);
     this.bolts.update(real, this.camera);
     this.domes.update(rt0 * Math.max(0.35, this.pace));
     this.flare *= Math.exp(-rt0 * 5);
-    this.white *= Math.exp(-real * 22);
+    this.white *= Math.exp(-real * 34);
+    this.iris *= Math.exp(-rt0 * 1.9);
     const dim = (1 - 0.5 * clamp(q) ** 1.3) * (this.armed && !this.update ? 0.72 : 1) * (1 - 0.66 * this.dark), p = this.post;
-    p.exposure = dim + this.flare * 0.25;
+    p.exposure = dim * (this.calm ? 1 : 1 - 0.52 * clamp(this.iris)) + this.flare * 0.2;
     this.fx.light = 0.8;
     p.vignette = 0.28 + 0.5 * clamp(q) + (this.update ? 0.18 : 0);
     p.white = this.white;

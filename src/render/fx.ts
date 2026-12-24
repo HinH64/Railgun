@@ -57,7 +57,7 @@ export interface Spec {
   tint?: RGB; alpha?: number;
   drag?: number; gravity?: number;
 }
-const CAP = 1500;
+const CAP = 2200;
 export class Particles {
   readonly mesh: T.Mesh;
   private p = Array.from({ length: CAP }, () => ({ s: null as Spec | null, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, seed: 0 }));
@@ -97,9 +97,9 @@ export class Particles {
         void main(){
           if (vKind < .5) {
             float d = dens(vUv); if (d < .01) discard;
-            float shade = .82 + .55 * clamp(d - dens(vUv + vec2(-.16, .2)), -.5, .6);
+            float shade = .74 + .85 * clamp(d - dens(vUv + vec2(-.16, .2)), -.55, .6);
             float ground = smoothstep(-.28, .15, vY), a = vTint.a * d * ground;
-            gl_FragColor = vec4(vTint.rgb * shade * uLight * a + vHot.rgb * d * d * .7 * ground, a);
+            gl_FragColor = vec4(vTint.rgb * shade * uLight * a + vHot.rgb * smoothstep(.2 + vAge * .55, 1.1, d) * .8 * ground, a);
           } else if (vKind < 1.5) {
             float f = exp(-vUv.y * vUv.y * 5.) * smoothstep(-1., .7, vUv.x) * smoothstep(1., .75, vUv.x);
             gl_FragColor = vec4(vHot.rgb * f, 0.);
@@ -231,6 +231,33 @@ export class Bolts {
     }
     this.mesh.geometry.setDrawRange(0, (o / 4) * 6);
     this.pos.needsUpdate = this.col.needsUpdate = true;
+  }
+}
+
+// ---------- 火舌和尾流：沿 X 伸展的發光氣流，1 單位長，由原點開始 ----------
+export class Plume {
+  readonly mesh: T.Mesh<T.BufferGeometry, T.ShaderMaterial>;
+  /** back：向 −X 拖尾；front：由炮口向 +X 噴出 */
+  constructor(dir: 1 | -1, shape: (u: number) => number) {
+    const pts = Array.from({ length: 25 }, (_, i) => new T.Vector2(Math.max(0.001, shape(i / 24)), i / 24));
+    const g = new T.LatheGeometry(pts, 20).rotateZ(dir > 0 ? -Math.PI / 2 : Math.PI / 2);
+    this.mesh = new T.Mesh(g, new T.ShaderMaterial({
+      uniforms: { uA: { value: 0 }, uT: { value: 0 }, uHot: { value: 1 }, uCut: { value: 0 }, uNoise: { value: noiseTex } },
+      transparent: true, depthWrite: false, side: T.DoubleSide, blending: T.AdditiveBlending,
+      vertexShader: 'varying vec3 n, v; varying vec2 u; void main(){ vec4 p = modelViewMatrix * vec4(position, 1.); n = normalize(normalMatrix * normal); v = normalize(-p.xyz); u = vec2(uv.x, abs(position.x)); gl_Position = projectionMatrix * p; }',
+      // 正對鏡頭的位置最厚最光，邊緣散開；雜訊向後流
+      fragmentShader: `uniform float uA, uT, uHot, uCut; uniform sampler2D uNoise; varying vec3 n, v; varying vec2 u; ${GLOW_GLSL}
+        void main(){ float core = pow(abs(dot(normalize(n), v)), 2.2), s = texture2D(uNoise, vec2(u.x * 2., u.y * .9 - uT * 3.2)).r * .62 + texture2D(uNoise, vec2(u.x * 5., u.y * 2.4 - uT * 5.)).r * .38;
+          float k = core * .62 + s * .8 - .3, body = smoothstep(uCut + u.y * .5, uCut + .34 + u.y * .5, k) * smoothstep(1., .5, u.y);
+          float h = uHot * (.32 + .85 * smoothstep(.1, .95, k - u.y * .55));
+          gl_FragColor = vec4(glowOf(h) * body * uA * .3, 1.); }`,
+    }));
+    this.mesh.frustumCulled = false; this.mesh.renderOrder = 6; this.mesh.visible = false;
+  }
+  set(at: V, len: number, r: number, a: number, hot: number, time: number, cut = 0) {
+    const u = this.mesh.material.uniforms;
+    this.mesh.visible = a > 0.01; this.mesh.position.set(at.x, at.y, at.z); this.mesh.scale.set(len, r, r);
+    u.uA.value = a; u.uHot.value = hot; u.uT.value = time; u.uCut.value = cut;
   }
 }
 

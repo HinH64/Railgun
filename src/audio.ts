@@ -1,8 +1,14 @@
-// 全部音效即時合成，不需要音檔
+// 全部音效即時合成，不需要音檔。細聲用振盪器砌；巨響在 synth.ts 逐個取樣計好，再由這裡播放
+import { RATE } from './synth';
+import { render, type Args, type Voice } from './synth.worker';
+import Background from './synth.worker?worker&inline';
+
 let ctx: AudioContext | null = null;
 let out: GainNode | null = null;
 let room: GainNode | null = null;
-let hum: { osc: OscillatorNode; sub: OscillatorNode; gain: GainNode } | null = null;
+/** 巨響自己一條線：不經壓縮器，保留爆震波的尖峰 */
+let loud: GainNode | null = null;
+let hum: { osc: OscillatorNode[]; sub: OscillatorNode; lp: BiquadFilterNode; gain: GainNode } | null = null;
 let muted = false;
 /** 警號和心跳走這條線，一開炮就剪斷 */
 let cue: GainNode | null = null;
@@ -22,15 +28,86 @@ function ready() {
 function build(c: AudioContext) {
   const comp = c.createDynamicsCompressor(), wet = c.createConvolver(), dark = c.createBiquadFilter();
   comp.threshold.value = -16; comp.ratio.value = 7; comp.attack.value = 0.002; comp.release.value = 0.22;
-  out = c.createGain(); out.gain.value = 0.75; out.connect(comp).connect(c.destination);
+  out = c.createGain(); out.gain.value = 0.75; 
+  // 兩條線最後一齊過軟頂，疊埋都不會爆音
+  const top = c.createWaveShaper(), curve = new Float32Array(2049);
+  for (let i = 0; i < 2049; i++) { const x = i / 1024 - 1, a = Math.abs(x); curve[i] = Math.sign(x) * (a < 0.35 ? a * 2 : 0.7 + 0.3 * Math.tanh((a * 2 - 0.7) / 0.3)); }
+  top.curve = curve; top.oversample = '2x';
+  const half = c.createGain(); half.gain.value = 0.5; half.connect(top).connect(c.destination);
+  loud = c.createGain(); loud.connect(half);
+  out.connect(comp).connect(half);
   const n = Math.ceil(c.sampleRate * 2.8), ir = c.createBuffer(2, n, c.sampleRate);
   for (let ch = 0; ch < 2; ch++) {
     const d = ir.getChannelData(ch);
-    for (let i = 0; i < n; i++) { const t = i / c.sampleRate; d[i] = (Math.random() * 2 - 1) * (Math.exp(-t * 2.4) + (t > 0.32 && t < 0.42 ? 0.7 : 0) + (t > 0.74 && t < 0.88 ? 0.35 : 0)); }
+    for (let i = 0; i < n; i++) { const t = i / c.sampleRate; const bump = (at: number, w: number) => Math.exp(-(((t - at) / w) ** 2)); d[i] = (Math.random() * 2 - 1) * (Math.exp(-t * 5) + 0.3 * bump(0.3 + ch * 0.05, 0.045) + 0.16 * bump(0.72 - ch * 0.07, 0.1) + 0.06 * Math.exp(-t * 1.6)); }
   }
   wet.buffer = ir; dark.type = 'lowpass'; dark.frequency.value = 1500;
   room = c.createGain(); room.gain.value = 0.9; room.connect(wet).connect(dark).connect(out);
 }
+
+// ---------- 巨響 ----------
+const bank = new Map<string, AudioBuffer>(), asked = new Set<string>();
+let helper: Worker | null | undefined;
+let playing: { gain: GainNode; until: number }[] = [];
+const step = (p: number) => Math.round(Math.min(1, Math.max(0, p)) * 10) / 10;
+const keep = (c: AudioContext, key: string, l: Float32Array, r: Float32Array) => {
+  const b = c.createBuffer(2, l.length, RATE);
+  b.copyToChannel(l as Float32Array<ArrayBuffer>, 0); b.copyToChannel(r as Float32Array<ArrayBuffer>, 1);
+  if (bank.size > 40) { const old = bank.keys().next().value!; bank.delete(old); asked.delete(old); }
+  bank.set(key, b);
+  return b;
+};
+/** 背景用不到時的後備：在主線逐段計，趁玩家充電前做完 */
+let todo: { key: string; fn: Voice; args: Args }[] = [];
+function grind() {
+  const x = todo.shift();
+  if (!x || !ctx) return;
+  if (!bank.has(x.key)) keep(ctx, x.key, ...render(x.fn, x.args));
+  setTimeout(grind, 60);
+}
+function order(fn: Voice, ...args: Args) {
+  const c = ready(), key = [fn, ...args].join();
+  if (!c || bank.has(key) || asked.has(key)) return;
+  const fail = () => { helper = null; const idle = !todo.length; for (const k of asked) if (!bank.has(k)) { const [f, ...r] = k.split(','); todo.push({ key: k, fn: f as Voice, args: r.map((v) => (isNaN(+v) ? v : +v)) }); } if (idle) setTimeout(grind, 60); };
+  if (helper === undefined) try {
+    helper = new Background();
+    helper.onmessage = (e: MessageEvent<{ key: string; l: Float32Array; r: Float32Array }>) => { if (ctx && !bank.has(e.data.key)) keep(ctx, e.data.key, e.data.l, e.data.r); };
+    helper.onerror = fail;
+  } catch { helper = null; }
+  asked.add(key);
+  if (helper) helper.postMessage({ key, fn, args }); else { todo.push({ key, fn, args }); if (todo.length === 1) setTimeout(grind, 60); }
+}
+/** 已計好的聲；差一級威力聽不出分別，好過即場計而卡住 */
+function find(c: AudioContext, fn: Voice, args: Args) {
+  const key = [fn, ...args].join(), exact = bank.get(key);
+  if (exact) return exact;
+  const p = args[args.length - 1] as number, head = [fn, ...args.slice(0, -1)].join() + ',';
+  for (const d of [-0.1, 0.1, -0.2, 0.2]) { const b = bank.get(head + step(p + d)); if (b && Math.abs(step(p + d) - p) > 0.01) return b; }
+  return keep(c, key, ...render(fn, args));
+}
+function boom(gain: number, fn: Voice, ...args: Args) {
+  const c = ready();
+  if (!c) return;
+  const b = find(c, fn, args), src = c.createBufferSource(), g = c.createGain();
+  g.gain.value = gain;
+  // 每次快慢差少少，連開幾炮都不會一模一樣
+  const rate = 0.97 + Math.random() * 0.06;
+  src.playbackRate.value = rate; src.buffer = b; src.connect(g).connect(loud!); src.start();
+  playing = playing.filter((x) => x.until > c.currentTime);
+  playing.push({ gain: g, until: c.currentTime + b.duration / rate });
+}
+/** 鏡頭離開了：之前的巨響退到遠處 */
+function recede(to: number, seconds = 0.05) { if (ctx) for (const x of playing) x.gain.gain.setTargetAtTime(x.gain.gain.value * to, ctx.currentTime, seconds); }
+/** 預先計好一炮要用的聲；power 是充滿時的威力 */
+export function prepare(power: number, materials: string[], shield: boolean) {
+  const p = step(power);
+  order('gun', p); order('bore', p); order('pass', p); order('chase', p); order('hush', SLOW);
+  if (shield) order('gong', p); else for (const m of new Set(materials)) order('strike', m, p);
+  order('blow', materials[0], p);
+  if (p >= 0.6) order('distant', p);
+}
+/** 觸靶前靜下來的秒數 */
+export const SLOW = 0.32;
 
 export function setMuted(m: boolean) { muted = m; if (m) stopCharge(); }
 
@@ -39,15 +116,18 @@ export function charge(raw: number) {
   const c = ready();
   if (!c) return;
   if (!hum) {
-    const osc = c.createOscillator(), sub = c.createOscillator(), gain = c.createGain();
-    osc.type = 'sawtooth'; sub.type = 'sine'; gain.gain.value = 0;
-    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1100;
-    osc.connect(lp); sub.connect(gain); lp.connect(gain); gain.connect(out!);
-    osc.start(); sub.start();
-    hum = { osc, sub, gain };
+    // 變壓器嗡聲：幾條輕微走音的鋸齒波互相拍打；高音是電容的尖嘯
+    const osc = [0, 1, 2].map(() => c.createOscillator()), sub = c.createOscillator(), whine = c.createGain(), gain = c.createGain(), lp = c.createBiquadFilter();
+    for (const o of osc) { o.type = 'sawtooth'; o.connect(lp); o.start(); }
+    sub.type = 'sine'; whine.gain.value = 0.35; gain.gain.value = 0;
+    lp.type = 'lowpass'; lp.frequency.value = 300; lp.Q.value = 3;
+    sub.connect(whine).connect(gain); lp.connect(gain); gain.connect(out!);
+    sub.start();
+    hum = { osc, sub, lp, gain };
   }
-  hum.osc.frequency.setTargetAtTime(70 + 480 * level ** 1.6, c.currentTime, 0.03);
-  hum.sub.frequency.setTargetAtTime(140 + 1500 * level ** 2, c.currentTime, 0.03);
+  hum.osc.forEach((o, i) => o.frequency.setTargetAtTime([50, 100.7, 151.9][i] * (1 + 1.1 * level ** 1.6), c.currentTime, 0.03));
+  hum.lp.frequency.setTargetAtTime(260 + 2600 * level ** 2, c.currentTime, 0.04);
+  hum.sub.frequency.setTargetAtTime(400 + 3400 * level ** 1.5, c.currentTime, 0.03);
   hum.gain.gain.setTargetAtTime(0.03 + 0.09 * level, c.currentTime, 0.04);
 }
 
@@ -62,7 +142,7 @@ export function stopCharge() {
   const h = hum;
   hum = null;
   h.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
-  h.osc.stop(ctx.currentTime + 0.15);
+  for (const o of h.osc) o.stop(ctx.currentTime + 0.15);
   h.sub.stop(ctx.currentTime + 0.15);
 }
 
@@ -96,30 +176,21 @@ function tone(freq: number, end: number, dur: number, vol: number, type: Oscilla
   o.connect(g); send(g, wet);
   o.start(t); o.stop(t + dur + 0.02);
 }
-/** 碎屑落地：一串越來越疏的小聲響 */
-function rubble(n: number, vol: number, pitch: number, over: number, delay = 0) {
-  for (let i = 0; i < n; i++) { const p = pitch * (0.6 + Math.random()); tone(p, p * 0.7, 0.05 + Math.random() * 0.08, vol * Math.random(), 'triangle', delay + over * Math.random() ** 0.7, 0.2); }
-}
 
 /** 彈芯在膛內加速：尖嘯急升 */
-export function rail(power: number) {
-  hush();
-  noise(0.5, 0.35 + 0.3 * power, 300, 7000, { attack: 0.45, type: 'bandpass', q: 2.5, wet: 0.2 });
-  tone(90, 1500 + 1500 * power, 0.5, 0.12, 'sawtooth');
-}
-/** power 0..1 */
+export function rail(power: number) { hush(); boom(0.5 + 0.2 * power, 'bore', step(power)); }
+/** power 0..1；細炮只是「啪」一聲，大炮先至震到入心 */
 export function fire(power: number) {
-  noise(0.05, 1, 12000, 3000, { type: 'highpass', wet: 0.5 }); // 音爆尖峰
-  noise(0.5 + power * 1.4, 0.7 + power * 0.6, 6000, 60, { wet: 0.5 });
-  tone(170 - 70 * power, 24, 0.5 + 0.9 * power, 1.1, 'sine', 0, 0.25);
-  tone(70, 22, 0.4 + 1.2 * power, 0.5 + 0.5 * power, 'triangle', 0.02);
-  noise(1 + power * 1.6, 0.25 * power + 0.05, 500, 45, { delay: 0.12, attack: 0.15, wet: 0.6 });
+  recede(0.1, 0.01);
+  boom(0.5 + 0.6 * power, 'gun', step(power));
+  // 震耳一刻：其他聲音都聽不到
+  if (ctx && out) { out.gain.cancelScheduledValues(ctx.currentTime); out.gain.setValueAtTime(0.12, ctx.currentTime); out.gain.setTargetAtTime(0.75, ctx.currentTime + 0.25, 0.5); }
 }
-/** 追尾鏡頭：貼着彈芯的風聲，觸靶前收細 */
-export function whoosh(power: number) {
-  noise(0.85, 0.3 + 0.3 * power, 500, 5200, { attack: 0.7, type: 'bandpass', q: 1.2 });
-  tone(260, 520 + 500 * power, 0.85, 0.06, 'sawtooth');
-}
+/** 飛行：先在靶道旁邊掠過，再跟在彈芯後面 */
+export function pass(power: number) { recede(0.4); boom(0.3 + 0.55 * power, 'pass', step(power)); }
+export function chase(power: number) { recede(0.7); boom(0.4 + 0.4 * power, 'chase', step(power)); }
+/** 觸靶前一刻，四周靜下來 */
+export function slow() { recede(0.12, 0.03); boom(0.8, 'hush', SLOW); }
 // ---------- 開炮儀式 ----------
 /** 裝彈每一步：開閂、放上托盤、入膛、關閂、鎖緊 */
 export function load(cue: 'open' | 'set' | 'ram' | 'shut' | 'lock', tier: number) {
@@ -189,40 +260,15 @@ export function shell(open: boolean, loose: boolean) {
   noise(0.7, 0.32, 8000, 1800, { type: 'highpass' }); noise(0.09, 0.6, 1400, 160, { wet: 0.4 }); tone(90, 38, 0.28, 0.7, 'sine', 0, 0.3);
 }
 export function hush() { if (cue && ctx) cue.gain.setTargetAtTime(0, ctx.currentTime, 0.02); cue = null; }
-export function impact(material: string, power: number) {
-  if (material === 'shield') {
-    noise(0.6, 0.8, 9000, 200, { wet: 0.6 }); tone(110, 30, 1.4, 1, 'sine', 0, 0.4);
-    for (const [f, v] of [[660, 0.3], [1320, 0.35], [1987, 0.25], [2794, 0.18], [3730, 0.1]]) tone(f, f * 0.985, 2.6, v, 'sine', 0, 0.7);
-    return;
-  }
-  if (material === 'paper') { noise(0.12, 0.8, 3800, 500); return; }
-  if (material === 'foam') { noise(0.2, 0.4, 1400, 200); return; }
-  if (material === 'flesh') { noise(0.3, 0.9, 900, 120, { q: 3 }); tone(120, 45, 0.22, 0.8); noise(0.35, 0.35, 2600, 500, { delay: 0.05, type: 'bandpass', q: 2 }); return; }
-  if (material === 'wood') { noise(0.16, 0.9, 2600, 200, { wet: 0.2 }); tone(190, 70, 0.18, 0.8, 'triangle'); rubble(8, 0.12, 700, 0.6, 0.05); return; }
-  if (material === 'aluminium') { tone(1700, 900, 0.18, 0.4, 'triangle'); noise(0.12, 0.6, 7000, 1500); noise(0.6, 0.18, 5000, 2500, { type: 'highpass', delay: 0.05 }); return; }
-  noise(0.04, 0.9, 9000, 3000, { type: 'highpass', wet: 0.4 });
-  noise(0.4 + power * 0.6, 0.8, 4500, 110, { q: 2, wet: 0.4 });
-  tone(130, 30, 0.6 + 0.5 * power, 0.9, 'sine', 0, 0.2);
-  for (const [f, v] of [[430, 0.3], [713, 0.2], [1180, 0.12]]) tone(f, f * 0.94, 0.7 + power, v, 'triangle', 0, 0.5); // 鋼板共鳴
-  noise(0.9, 0.12 + 0.12 * power, 5200, 1800, { type: 'bandpass', q: 3, attack: 0.1 }); // 金屬撕裂
-  if (material === 'ceramic') rubble(20, 0.14, 2600, 0.8);
+/** 擊中；first 是第一下，之後每層輕一點 */
+export function impact(material: string, power: number, first = true) {
+  if (first) recede(0.05, 0.008);
+  if (material === 'shield') boom(0.6 + 0.4 * power, 'gong', step(power)); else boom((first ? 0.5 : 0.36) + 0.5 * power, 'strike', material, step(power));
 }
 /** 貫穿：整塊目標爆開 */
-export function burst(material: string, power: number) {
-  if (material === 'aluminium') { noise(0.5, 0.5, 6000, 900); tone(900, 300, 0.25, 0.3, 'triangle', 0, 0.3); return; }
-  if (material === 'paper') { noise(0.3, 0.7, 5000, 400, { wet: 0.2 }); return; }
-  if (material === 'flesh') { noise(0.7, 1, 1600, 90, { wet: 0.4, q: 2 }); tone(90, 30, 0.4, 0.9); for (let i = 0; i < 9; i++) noise(0.1, 0.3, 900, 200, { delay: 0.25 + Math.random() * 0.9 }); return; }
-  const wood = material === 'wood';
-  noise(0.05, 1, 10000, 3000, { type: 'highpass', wet: 0.5 });
-  noise(0.6 + 1.3 * power, wood ? 0.7 : 1.1, wood ? 2500 : 5000, 55, { wet: 0.6 });
-  if (!wood) tone(110, 22, 0.8 + 0.8 * power, 1.1, 'sine', 0, 0.3);
-  rubble(wood ? 14 : 26, 0.16, wood ? 600 : 1500, 1.8, 0.25);
-}
+export function burst(material: string, power: number) { recede(0.3, 0.02); boom(0.5 + 0.5 * power, 'blow', material, step(power)); }
 /** 遠處山壁中彈 */
-export function far(power: number) {
-  noise(1.8, 0.5 * power, 420, 40, { delay: 0.12, attack: 0.04, wet: 0.9 });
-  tone(58, 20, 1.5, 0.7 * power, 'sine', 0.12, 0.4);
-}
+export function far(power: number) { boom(0.8 * power, 'distant', step(power)); }
 export const buyClick = () => { noise(0.05, 0.3, 4000, 900); tone(320, 520, 0.09, 0.22, 'triangle', 0.03); };
 export const cash = () => { tone(880, 880, 0.12, 0.18, 'triangle'); tone(1320, 1320, 0.3, 0.18, 'triangle', 0.09); };
 export const trip = () => { noise(0.08, 0.6, 3000, 400); tone(160, 50, 0.35, 0.4, 'square'); };

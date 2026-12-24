@@ -479,13 +479,20 @@ function resetRitual() {
 const ready = () => !busy && !document.querySelector('dialog[open]') && !$('ritual').classList.contains('off') && $('ritual').offsetParent !== null;
 
 function doLoad() { if (!ready() || step !== STEP.load) return; stage.load(); advance(STEP.power); }
-function doPower() { if (!ready() || step !== STEP.power) return; stage.breaker(); advance(STEP.charge); }
+function doPower() { if (!ready() || step !== STEP.power) return; stage.breaker(); advance(STEP.charge); tune(1); }
 function doCover() { if (!ready() || step !== STEP.cover) return; stage.arm(); audio.arm(stage.rank); advance(STEP.fire); }
 function doFire() {
   if (!ready() || step !== STEP.fire) return;
   const r = shoot(state, q, Math.random);
   if (r) launch(r.state, r.shot);
 }
+
+/** 爆聲要一兩秒先計得好，所以合閘時按滿電預先計，放手時再按實際電量補 */
+function tune(charge: number) {
+  const g = fireGun(state.build, { charge, health: state.health, heat: state.heat }), t = targetOf(state);
+  if (g) audio.prepare(loudness(g.kinetic), t.layers.map((l) => l.material), !!t.shield);
+}
+const loudness = (kinetic: number) => clamp01(Math.log10(kinetic + 1) / 6.2);
 
 function startCharge() {
   if (holding || !ready() || step < STEP.charge) return;
@@ -536,6 +543,7 @@ function release() {
   paintDial();
   renderGauges();
   if (q < 0.12) { toast('按住耐一點，充夠電才放手'); return; }
+  tune(q);
   if (step === STEP.charge) {
     if (stage.rank < 2) { stage.arm(); audio.arm(1); }
     advance(stage.rank < 2 ? STEP.fire : STEP.cover);
@@ -555,14 +563,16 @@ function launch(next: GameState, shot: Shot) {
   fold('job', 'asks', false);
   $('shop').inert = true;
   $<HTMLButtonElement>('reset').disabled = true;
-  const power = clamp01(Math.log10(shot.gun.kinetic + 1) / 6.2);
+  const power = loudness(shot.gun.kinetic);
   const bounced = shot.hit.shieldRatio !== null && shot.hit.shieldRatio < 1;
   const [big, small] = [$('depth').querySelector('b')!, $('depth').querySelector('span')!];
   stage.play(shot, {
     trigger: () => audio.trigger(stage.rank),
     rail: () => audio.rail(power),
     launch: () => audio.fire(power),
-    near: () => audio.whoosh(power),
+    pass: () => audio.pass(power),
+    chase: () => audio.chase(power),
+    slow: () => audio.slow(),
     impact: () => {
       audio.impact(bounced ? 'shield' : shot.target.layers[0].material, power);
       if (!bounced) { $('depth').hidden = false; big.textContent = '0'; small.textContent = ''; }
@@ -571,7 +581,7 @@ function launch(next: GameState, shot: Shot) {
     layer: (i) => {
       const l = shot.target.layers[i];
       small.textContent = `${MATERIALS[l.material].name} ${l.mm} mm`;
-      if (i) audio.impact(l.material, power);
+      if (i) audio.impact(l.material, power, false);
     },
     burst: () => audio.burst(shot.target.layers[0].material, power),
     far: () => audio.far(power),
