@@ -26,6 +26,8 @@ export interface Kind {
   layers: Layer[];
   /** 力場：衝擊強度 (J/m²) 低於此值會完全彈開 */
   shield?: number;
+  /** 後面放着不可以打爛的東西 */
+  behind?: true;
 }
 /** 一列目標：同一件東西排 n 個，一炮過 */
 export interface Target extends Kind { n: number; bounty: number; per: number }
@@ -42,6 +44,10 @@ const list: Kind[] = [
   { id: 'rha', name: '裝甲板', unit: '塊', tip: '每過一塊都會磨走彈尖，粗短彈芯最蝕底。', curve: 1.7, distance: 800, layers: [{ material: 'rha', mm: 25 }] },
   { id: 'armour', name: '戰艦裝甲', unit: '塊', tip: '要長、要重、要快。', curve: 1.8, distance: 1500, layers: [{ material: 'rha', mm: 180 }] },
   { id: 'visitor', name: '來訪者', unit: '隻', tip: '有相位障壁，不夠強會完全彈開。要又幼又快。', curve: 1.8, distance: 3000, shield: 400e9, layers: [{ material: 'rha', mm: 2000 }] },
+  // 訂單專用的測試靶
+  { id: 'gate', name: '測速靶', unit: '座', tip: '不看穿深，只看初速準不準。留意充電時的「估計初速」。', curve: 1, distance: 4, layers: [{ material: 'paper', mm: 1 }] },
+  { id: 'butt', name: '鋼靶', unit: '塊', tip: '連續幾炮都要射穿，中途不可以改炮或維修。', curve: 1.4, distance: 30, layers: [{ material: 'steel', mm: 6 }] },
+  { id: 'guard', name: '人質靶', unit: '塊', tip: '後面有個古董花樽。要射穿鋼板，但穿出後要夠慢。', curve: 1.4, distance: 15, layers: [{ material: 'steel', mm: 3 }], behind: true },
 ];
 export const KINDS: Record<string, Kind> = Object.fromEntries(list.map((k) => [k.id, k]));
 

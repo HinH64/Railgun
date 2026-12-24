@@ -19,6 +19,8 @@ export interface TargetModel {
   /** 整個目標碎開 */
   shatter(power: number): void;
   update(dt: number, time: number): void;
+  /** 放在後面、不可以打爛的東西；x 相對目標原點 */
+  behind?: { x: number; smash(power: number): void };
 }
 
 /** 每件目標在畫面上的厚度、件與件的間隔、高度；paint 是外殼顏色 */
@@ -33,6 +35,9 @@ const VISUAL: Record<string, { widths: number[]; gap: number; h: number; paint?:
   ceramic: { widths: [0.8, 0.7], gap: 0.4, h: 2.4 },
   rha: { widths: [0.24], gap: 0.4, h: 2.5 },
   armour: { widths: [1.35], gap: 0.12, h: 2.8 },
+  gate: { widths: [0.03], gap: 1, h: 1.9 },
+  butt: { widths: [0.32], gap: 0.3, h: 2.2, paint: '#c8553d' },
+  guard: { widths: [0.2], gap: 0.22, h: 2.3, paint: '#4d6a80' },
 };
 const DEPTH = 1.5;
 
@@ -151,6 +156,8 @@ export function buildTarget(t: Target): TargetModel {
     x += m.spans[per - 1][1] + VISUAL[kind.id].gap;
     return { m, broken: false };
   });
+  const pot = kind.behind ? vase(x + 1.1) : null;
+  if (pot) g.add(pot.group);
   const smash = (u: (typeof units)[number], p: number) => { if (!u.broken) { u.broken = true; u.m.shatter(p); } };
   return {
     group: g, spans, shield: null,
@@ -162,7 +169,34 @@ export function buildTarget(t: Target): TargetModel {
       if (i % per === per - 1) smash(u, p);
     },
     shatter(p) { smash(units[units.length - 1], p); },
-    update(dt, time) { for (const u of units) u.m.update(dt, time); },
+    update(dt, time) { for (const u of units) u.m.update(dt, time); pot?.update(dt); },
+    ...(pot && { behind: { x: pot.x, smash: pot.smash } }),
+  };
+}
+
+/** 人質靶後面的古董花樽 */
+function vase(x: number) {
+  const china = new T.MeshStandardMaterial({ color: '#f3efe2', roughness: 0.25, side: T.DoubleSide, flatShading: true }), blue = new T.MeshStandardMaterial({ color: '#2f5fa8', roughness: 0.3 });
+  const outline = [[0.2, 0], [0.36, 0.18], [0.42, 0.42], [0.32, 0.72], [0.14, 0.9], [0.13, 1.02], [0.22, 1.12]].map(([r, y]) => new T.Vector2(r, y));
+  const pot = group(new T.Mesh(new T.LatheGeometry(outline, 20), china), torus(0.415, 0.022, blue, [0, 0.4, 0], 'y'), torus(0.33, 0.018, blue, [0, 0.7, 0], 'y'), torus(0.22, 0.02, blue, [0, 1.12, 0], 'y'));
+  const base = AXIS - 0.45, flying: Flying[] = [], g = group(pot, cyl(0.42, base - 0.08, M.wood, [0, base / 2, 0], 'y', 0.34), cyl(0.5, 0.08, M.woodDark, [0, base - 0.04, 0]));
+  pot.position.y = base;
+  pot.traverse((o) => { o.castShadow = true; });
+  g.position.x = x;
+  return {
+    group: g, x,
+    smash(p: number) {
+      if (!pot.visible) return;
+      pot.visible = false;
+      for (let i = 0; i < 26; i++) {
+        const o = new T.Mesh(new T.TetrahedronGeometry(rand(0.07, 0.17)).scale(1, rand(0.5, 1), 0.35), i % 5 ? china : blue), a = rand(Math.PI * 2);
+        o.position.set(Math.cos(a) * 0.3, base + rand(0.1, 1.1), Math.sin(a) * 0.3);
+        o.castShadow = true;
+        g.add(o);
+        flying.push({ o, delay: 0, rest: 0.05, v: new T.Vector3(1 + rand(0.5, 3.5) * (0.6 + p), rand(0.5, 3), Math.sin(a) * rand(0.5, 2.5)), w: new T.Vector3(spread(9), spread(9), spread(9)) });
+      }
+    },
+    update(dt: number) { fly(flying, dt, (f) => f.rest); },
   };
 }
 
@@ -269,8 +303,14 @@ function plates(t: Kind, few: boolean): TargetModel {
   if (t.id === 'fridge') front.add(box([0.06, 0.75, 0.07], M.steel, [-0.05, 0.5, -0.22]), box([0.06, 0.4, 0.07], M.steel, [-0.05, -0.55, -0.22]), box([0.012, 0.03, DEPTH], M.black, [-0.004, -0.2, -DEPTH / 2]));
   if (t.id === 'safe') front.add(cyl(0.2, 0.1, M.steel, [-0.06, 0.12, -0.62], 'x', 0.2, 20), torus(0.2, 0.03, M.copper, [-0.1, 0.12, -0.62], 'x'), box([0.06, 0.34, 0.07], M.steel, [-0.07, -0.1, -1.1]), box([0.05, 0.05, DEPTH - 0.16], M.black, [-0.01, 0.7, -DEPTH / 2]));
   if (t.id === 'paper') front.add(box([0.075, 1.9, 0.16], M.cream, [0.035, 0.12 - AXIS + 0.95, -0.75]));
+  if (t.id === 'gate') {
+    // 測速靶：紙幕前後各一個光電門
+    for (const at of [-0.55, 0.55]) g.add(box([0.12, 2.5, 0.12], M.teal, [at, 1.25, -1.3]), box([0.12, 0.12, 1.5], M.teal, [at, 2.5, -0.6]), box([0.13, 0.05, 1.1], M.red, [at, 2.42, -0.65]));
+    front.add(box([0.05, 1.9, 0.08], M.cream, [0.015, 0.12 - AXIS + 0.95, -1.44]));
+  }
+  if (t.id === 'butt') for (const y of [-0.5, 0.5]) front.add(box([0.012, 0.16, DEPTH], M.cream, [-0.006, y, -DEPTH / 2]));
   const wide = x - v.gap;
-  g.add(box([wide + 0.5, 0.12, 2], t.id === 'paper' || t.id === 'wood' ? M.woodDark : M.dark, [wide / 2, 0.06, -0.6]));
+  g.add(box([wide + 0.5, 0.12, 2], t.id === 'paper' || t.id === 'gate' || t.id === 'wood' ? M.woodDark : M.dark, [wide / 2, 0.06, -0.6]));
 
   return {
     group: g, spans, shield: null,

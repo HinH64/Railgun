@@ -1,15 +1,16 @@
 import * as audio from './audio';
 import { Stage } from './render/stage';
-import { addBlock, addOne, askOf, asksOf, bailout, buy, knownOf, load, marksOf, newGame, planBuy, removeOne, repair, repairCost, resale, sell, setSlug, shoot, targetOf, unitResale, type GameState, type Shot } from './sim/game';
+import { abandon, addBlock, addOne, askOf, asksOf, bailout, buy, knownOf, load, lockedBy, marksOf, newGame, planBuy, planPrint, removeOne, repair, repairCost, resale, savePrint, sell, setSlug, shoot, targetOf, unitResale, usePrint, type GameState, type Shot } from './sim/game';
 import { PART, PARTS, SLOT, SLOTS, baysTotal, baysUsed, countOf, countable, idOf, mixable, priceOf, qtyOf, statsOf, tierOf, unitsOf, weightOf, type Part, type Slot } from './sim/parts';
 import { bankOf, bottleneck, chargeRate, fireGun, impactSpeed, shapeTip, supplyOf, unitFault, type GunResult } from './sim/physics';
 import { HEADLINE, STATS, kg, si, sig, type StatInfo } from './sim/statinfo';
 import { targetFor, type Ask } from './sim/requests';
 import { FULL_DATA, estimate, forecast, type Estimate } from './sim/estimate';
+import { CLIENT, outlook, terms, type Order } from './sim/orders';
 import { RULES, type Wish } from './sim/wish';
 import { COLORS, PATTERNS, type Livery } from './sim/livery';
 import { STOCK } from './render/paint';
-import { MATERIALS, label, piecesThrough } from './sim/targets';
+import { KINDS, MATERIALS, label, piecesThrough, type Target } from './sim/targets';
 
 const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
 const KEY = 'railgun.save.v1';
@@ -128,29 +129,36 @@ const avatar = (a: Ask) => el('i', { className: 'avatar', css: { '--c': AVATAR[[
 
 /** 留言就是任務：平時只顯示正在拍的一則，按一下展開全部 */
 function renderTargets() {
-  const all = asksOf(state), now = askOf(state), part = (a: Ask) => (a.key === 'encore' ? 0 : state.best[a.key] ?? 0);
-  const deal = (a: Ask) => el('span', { className: 'deal' }, el('span', {}, label(targetFor(a))), el('span', {}, money(a.bounty)));
+  const comments = asksOf(state), all = [...state.orders, ...comments], now = askOf(state), locked = lockedBy(state);
+  const part = (a: Ask) => (a.job ? a.job.hits / a.job.need : a.key === 'encore' ? 0 : state.best[a.key] ?? 0);
+  const deal = (a: Ask) => el('span', { className: 'deal' }, el('span', {}, task(a)), el('span', {}, money(a.bounty)));
   const bar = (a: Ask) => part(a) > 0 && !a.redo && el('i', { className: 'bar', css: { '--p': `${part(a) * 100}%` } });
   const job = $('job');
-  job.replaceChildren(...[avatar(now), el('q', {}, now.redo ? now.wish!.text : now.text), deal(now), all.length > 1 && el('em', {}, `留言 ${all.length}`), bar(now)].filter((x): x is HTMLElement => !!x));
-  job.setAttribute('aria-label', `正在拍：${label(targetFor(now))}，片酬 ${money(now.bounty)}。查看全部 ${all.length} 則留言`);
-  $('asks').replaceChildren(...all.map((a) => {
-    const b = el('button', { title: targetFor(a).tip, onclick: () => { if (busy) return; commit({ ...state, pick: a.key }); fold('job', 'asks', false); $('job').focus({ preventScroll: true }); } },
-      avatar(a), el('span', { className: 'who' }, el('b', {}, a.from), a.key === 'encore' && el('em', {}, '加場'), !!a.redo && el('em', {}, '補拍')), el('q', {}, a.redo ? a.wish!.text : a.wish ? `${a.text}　${a.wish.text}` : a.text), deal(a), !!a.wish && el('span', { className: 'extra' }, el('span', {}, `加料：${demand(a.wish)}`), el('span', {}, `+${money(a.wish.bonus)}`)), bar(a));
+  job.replaceChildren(...[avatar(now), el('q', {}, now.redo ? now.wish!.text : now.text), deal(now), all.length > 1 && el('em', {}, `${state.orders.length ? '任務' : '留言'} ${all.length}`), bar(now)].filter((x): x is HTMLElement => !!x));
+  job.setAttribute('aria-label', `正在做：${task(now)}，片酬 ${money(now.bounty)}。查看全部 ${all.length} 個任務`);
+  const row = (a: Ask) => {
+    const b = el('button', { title: targetFor(a).tip, onclick: () => { if (busy) return; if (locked) { toast('連射測試未完，不可以轉做其他'); return; } commit({ ...state, pick: a.key }); fold('job', 'asks', false); $('job').focus({ preventScroll: true }); } },
+      avatar(a), el('span', { className: 'who' }, el('b', {}, a.from), !!a.job && el('em', { className: 'client' }, CLIENT[a.job.type]), a.key === 'encore' && el('em', {}, '加場'), !!a.redo && el('em', {}, '補拍')), el('q', {}, a.redo ? a.wish!.text : a.wish ? `${a.text}　${a.wish.text}` : a.text), deal(a), !!a.wish && el('span', { className: 'extra' }, el('span', {}, `加料：${demand(a.wish)}`), el('span', {}, `+${money(a.wish.bonus)}`)), !!a.job && el('span', { className: 'extra' }, el('span', {}, terms(a.job)), el('span', {}, tally(a as Order))), bar(a));
     b.setAttribute('aria-pressed', String(a.key === now.key));
-    b.setAttribute('aria-label', `${a.from}：${a.text} ${label(targetFor(a))}，片酬 ${money(a.bounty)}${a.wish ? `，加料：${demand(a.wish)}，加 ${money(a.wish.bonus)}` : ''}，最佳進度 ${Math.floor(part(a) * 100)}%`);
+    b.setAttribute('aria-label', `${a.from}：${a.text} ${label(targetFor(a))}，片酬 ${money(a.bounty)}${a.wish ? `，加料：${demand(a.wish)}，加 ${money(a.wish.bonus)}` : ''}${a.job ? `，條件：${terms(a.job)}，${tally(a as Order)}` : ''}，最佳進度 ${Math.floor(part(a) * 100)}%`);
     return b;
-  }));
+  };
+  $('asks').replaceChildren(...(state.orders.length ? [el('h3', {}, '訂單', el('small', {}, '保密或內部測試，不出片')), ...state.orders.map(row), ...(locked ? [quitButton()] : []), el('h3', {}, '觀眾留言')] : []), ...comments.map(row));
 }
+/** 任務的短名 */
+const task = (a: Ask) => (a.job?.type === 'speed' ? `測速 ${a.job.limit} m/s` : a.job?.type === 'burst' ? `連射 ${label(targetFor(a))}` : label(targetFor(a)));
+/** 訂單進度 */
+const tally = ({ job: j }: Order) => (j.shots ? `成功 ${j.hits} / ${j.need}，剩 ${j.tries - j.shots} 炮` : j.tries > j.need ? `${j.tries} 炮內成功 ${j.need} 次` : `${j.need} 炮全中`);
+const quitButton = () => press('放棄連射測試', () => { if (!busy) commit(abandon(state)); });
 
 /** 目前設計對目標的估計；同一支炮只計一次 */
 const seen = new WeakMap<GunResult, ReturnType<typeof look>>();
 function look(build: typeof state.build, health: number, charge: number) {
   const e = estimate(build, targetOf(state), knownOf(state), { health, heat: state.heat, charge })!, h = e.best.hit;
   if (h.shieldRatio !== null && h.shieldRatio < 1) return { e, name: '障壁強度', value: `${(h.shieldRatio * 100).toPrecision(2)}%`, unit: '', from: h.shieldRatio, to: h.shieldRatio, score: h.fraction };
-  // 只是估計，不寫多餘的小數
-  const dp = e.hi * h.total < 1 ? 2 : e.hi * h.total < 10 ? 1 : 0, [a, b] = [e.lo, e.hi].map((m) => (m * h.total).toFixed(dp));
-  return { e, name: '估計穿深', value: a === b ? a : `${a}–${b}`, unit: `/ ${Number(h.total.toFixed(2))} mm`, from: e.lo, to: e.hi, score: e.lo + e.hi };
+  // 100% 就是剛好射穿全部。未夠的向下取整，免得 99.6% 寫成 100%
+  const [a, b] = [e.lo, e.hi].map((m) => (m >= 10 ? '999' : m < 0.1 ? (m * 100).toFixed(1) : String(Math.floor(m * 100 + 1e-6))));
+  return { e, name: '穿透力', value: a === b ? a : `${a}–${b}`, unit: '%', from: e.lo, to: e.hi, score: e.lo + e.hi };
 }
 function reach(gun: GunResult, build = state.build, health = state.health, charge = 1) {
   let r = seen.get(gun);
@@ -166,14 +174,16 @@ function renderGauges() {
     g.append(el('i', { css: { '--p': `${p * 100}%`, '--q': `${to * 100}%` } }));
     return g;
   };
-  if (!gun) { $('gauges').replaceChildren(...['滿電初速', '估計穿深', '電流／受力', '軌道狀態'].map((l) => gauge(l, '–', '', 0))); $('wish').hidden = true; return; }
+  if (!gun) { $('gauges').replaceChildren(...['滿電初速', '穿透力', '電流／受力', '軌道狀態'].map((l) => gauge(l, '–', '', 0))); $('wish').hidden = true; return; }
   const r = reach(gun, state.build, state.health, charged()), load = Math.max(gun.currentLoad, gun.forceLoad), data = knownOf(state);
   const dots = el('span', { className: 'data', title: `試射資料 ${data} / ${FULL_DATA}，越多越準` }, '●'.repeat(data) + '○'.repeat(FULL_DATA - data));
   dots.setAttribute('role', 'img');
   dots.setAttribute('aria-label', `試射資料 ${data} / ${FULL_DATA}`);
+  const ask = askOf(state), o = ask.job && outlook(ask as Order, state.build, r.e, { health: state.health, heat: state.heat, charge: charged() });
   $('gauges').replaceChildren(
     gauge(`${full}初速`, sig(gun.velocity), 'm/s', Math.log10(gun.velocity + 1) / 3.7),
-    gauge(el('span', {}, r.name, ' ', dots), r.value, r.unit, r.from, 'depth ' + TONE[r.e.verdict], r.to),
+    ask.job?.type === 'speed' && o ? gauge('估計初速', [o.lo, o.hi].map((n) => sig(n)).join('–'), `/ ${ask.job.limit} m/s`, o.lo / ask.job.limit, 'depth ' + TONE[o.verdict], o.hi / ask.job.limit)
+      : gauge(el('span', {}, r.name, ' ', dots), r.value, r.unit, r.from, 'depth ' + TONE[r.e.verdict], r.to),
     gauge(gun.currentLoad >= gun.forceLoad ? '電流負荷' : '受力負荷', `${Math.round(load * 100)}`, '%', load, 'load ' + (load > 1.05 ? 'bad' : load > 0.85 ? 'warn' : '')),
     gauge('軌道狀態', `${Math.round(state.health * 100)}%`, `每炮 −${(gun.wear * 100).toFixed(1)}`, state.health, state.health < 0.25 ? 'bad' : state.health < 0.5 ? 'warn' : ''),
   );
@@ -181,7 +191,14 @@ function renderGauges() {
 }
 /** 額外要求：一行講清條件、獎金和估計 */
 function renderWish(e: Estimate) {
-  const w = askOf(state).wish, p = $('wish');
+  const { wish: w, job } = askOf(state), p = $('wish');
+  if (job) {
+    const ask = askOf(state) as Order, o = outlook(ask, state.build, e, { health: state.health, heat: state.heat, charge: charged() });
+    p.hidden = false;
+    p.className = TONE[o.verdict];
+    p.replaceChildren(el('b', {}, tally(ask)), el('span', {}, terms(job)), el('span', {}, o.note ?? `估計 ${span(o.lo, o.hi, o.unit)}`));
+    return;
+  }
   p.hidden = !w;
   if (!w) return;
   const f = forecast(w, e), through = e.verdict !== 'short';
@@ -202,6 +219,12 @@ function renderShop(gun: GunResult | null) {
 
   const info = SLOT[slot], current = idOf(state.build, slot);
   const cards: Kid[] = [el('p', { className: 'job' }, el('b', {}, info.name), info.job)];
+  const locked = lockedBy(state);
+  if (locked) {
+    $('cards').replaceChildren(el('div', { className: 'lock' }, el('h3', {}, '連射測試中'), el('p', {}, `${tally(locked)}。做完之前不可以改炮或維修。放棄的話，這張單作廢，已收的錢不用退。`), quitButton()));
+    return;
+  }
+  cards.unshift(printBooth());
   if (countable(slot) || slot === 'frame') cards.push(bays());
   if (slot === 'rail' && current) cards.push(stepper(PART[current]));
   if (slot === 'projectile') cards.push(workshop());
@@ -245,6 +268,26 @@ function stepper(part: Part) {
     step('−', less ? `退 ${money(unitResale(state, part))}` : '最少 1', () => less, !less, `less-${part.id}`),
     el('div', {}, el('b', {}, String(n), el('span', {}, ` ${unit}`)), el('small', {}, part.name)),
     step('＋', block === 'bays' ? '掛位已滿' : block === 'money' ? `欠 ${money(part.price - state.money)}` : price, () => addOne(state, part), !!block, `more-${part.id}`));
+}
+
+/** 藍圖：記低整支炮，一按換上。零件原價買賣，所以只付差價 */
+let printsOpen = false;
+function printBooth() {
+  const used = state.prints.filter(Boolean).length, gun = simulate();
+  const rows = state.prints.map((p, i) => {
+    const plan = planPrint(state, i), same = !!p && JSON.stringify([p.build.items, p.build.slug]) === JSON.stringify([state.build.items, state.build.slug]);
+    const cost = plan?.cost ?? 0, short = Math.ceil(cost - state.money);
+    const swap = p && press(same ? '使用中' : short > 0 ? `欠 ${money(short)}` : '換上', () => { commit(usePrint(state, i), audio.buyClick); toast(`已換上「${p.name}」`); }, 'buy', same || short > 0);
+    if (swap && !same && short <= 0) swap.append(el('small', {}, cost > 0 ? `付 ${money(cost)}` : cost < 0 ? `退 ${money(-cost)}` : '免費'));
+    const save = press(p ? '覆寫' : '儲存現時的炮', () => {
+      commit(savePrint(state, i, `${KINDS[askOf(state).kind].name} ${sig(gun!.velocity)} m/s`));
+      toast(`已存入藍圖 ${i + 1}`);
+    }, 'alt', !gun || same);
+    return el('div', { className: 'print' }, el('b', {}, String(i + 1)), el('span', {}, p ? p.name : '空'), save, swap);
+  });
+  const booth = el('details', { className: 'booth', open: printsOpen }, el('summary', {}, el('b', {}, '藍圖'), el('span', {}, used ? `已存 ${used} / ${state.prints.length}` : '記低不同的炮，一按換上')), ...rows);
+  booth.addEventListener('toggle', () => { printsOpen = booth.open; });
+  return booth;
 }
 
 /** 噴漆房：免費，即按即見 */
@@ -359,7 +402,7 @@ function effect(part: Part, gun: GunResult | null): Kid {
   const a = reach(gun), b = reach(g, p.build, part.slot === 'rail' ? 1 : state.health);
   const arrow = (x: number, y: number, better = y > x) => (Math.abs(y - x) < Math.abs(x) * 0.005 ? '' : better ? 'up' : 'down');
   return el('p', {}, mixable(part.slot) ? '加一件：初速 ' : '初速 ', el('b', { className: arrow(gun.velocity, g.velocity) }, sig(g.velocity)), '，',
-    b.name === '障壁強度' ? '障壁 ' : '穿深 ', el('b', { className: arrow(a.score, b.score) }, b.value), '，損耗 ',
+    b.name === '障壁強度' ? '障壁 ' : '穿透力 ', el('b', { className: arrow(a.score, b.score) }, b.unit ? b.value + b.unit : b.value), '，損耗 ',
     el('b', { className: arrow(gun.wear, g.wear, g.wear < gun.wear) }, `${(g.wear * 100).toFixed(1)}%`));
 }
 
@@ -404,7 +447,7 @@ function openSummary() {
     const worn = priceOf(b, 'rail') * 0.4 * gun.wear, risk = unitsOf(b, 'cap').reduce((a, u) => a + u.part.price * 0.3 * unitFault(u.stats.fault, 1) * u.n, 0);
     bodyNodes.push(el('h3', {}, '性能'), el('table', {}, el('tbody', {},
       line('初速', `${sig(gun.velocity)} m/s`), line(`到靶速度（${t.distance} m）`, `${sig(impactSpeed(b, gun, t))} m/s`),
-      line(r.name, `${r.value} ${r.unit}`, `目標：${label(t)}。試射資料 ${knownOf(state)} / ${FULL_DATA}，射多幾炮就更準；電源越穩、炮架越準，範圍越窄`, r.e.verdict === 'sure' ? 'up' : r.e.verdict === 'short' ? 'down' : ''),
+      line(r.name, `${r.value}${r.unit}`, `目標：${label(t)}，100% 就是剛好射穿。試射資料 ${knownOf(state)} / ${FULL_DATA}，射多幾炮就更準；電源越穩、炮架越準，範圍越窄`, r.e.verdict === 'sure' ? 'up' : r.e.verdict === 'short' ? 'down' : ''),
       ...(wish && f ? [line(`加料：${demand(wish)}`, r.e.verdict === 'short' ? '要先射得穿' : `估計 ${span(f.lo, f.hi, RULES[wish.kind].unit)}`, RULES[wish.kind].tip, f.verdict === 'sure' ? 'up' : f.verdict === 'short' ? 'down' : '')] : []), line('炮口動能', si(gun.kinetic, 'J')),
       line('每炮充電', si(gun.energy, 'J')), line('效率', `${(gun.efficiency * 100).toFixed(1)}%`, '電能變成動能的比例'),
       line('發熱', `${(gun.heatRise * 100).toFixed(1)}%`, '每炮用去的軌道耐熱量'), line('穩定度', `${sig(supplyOf(b).stability * 100)}%`, '電源最差時仍有的能量'),
@@ -569,12 +612,22 @@ function launch(next: GameState, shot: Shot) {
     },
     burst: () => audio.burst(shot.target.layers[0].material, power),
     far: () => audio.far(power),
+    smash: () => audio.impact('ceramic', 0.3),
     end: () => finish(shot),
   });
+  // 同一張單的第二炮起，動畫快一倍
+  if (shot.job && shot.job.after.shots > 1) stage.speed = 2;
 }
 
+/** 停在哪裡：多層目標講明是哪一層 */
+function stuckAt(t: Target, depth: number) {
+  if (t.per < 2) return '';
+  let left = depth;
+  const i = t.layers.findIndex((l) => (left -= l.mm) < 0), at = Math.max(0, i) % t.per;
+  return `，停在第 ${at + 1} 層「${MATERIALS[t.layers[Math.max(0, i)].material].name}」`;
+}
 function finish(shot: Shot) {
-  const { hit, gun, pay, target, fee, fault, blown, net, fresh, ask, wish, learned } = shot;
+  const { hit, gun, pay, target, fee, fault, blown, net, fresh, ask, wish, learned, job } = shot;
   const box = $('result');
   const bounced = hit.shieldRatio !== null && hit.shieldRatio < 1, through = piecesThrough(target, hit.depth);
   $('depth').hidden = true;
@@ -583,18 +636,27 @@ function finish(shot: Shot) {
   box.querySelector('.why')!.textContent = bounced
     ? `衝擊強度只有${target.name}障壁的 ${(hit.shieldRatio! * 100).toPrecision(2)}%。`
     : hit.cleared ? `初速 ${sig(gun.velocity)} m/s，穿出後仍有 ${sig(hit.exitVelocity)} m/s。`
-      : `初速 ${sig(gun.velocity)} m/s，還差 ${mm(hit.total - hit.depth)} mm 才全部射穿。`;
+      : `初速 ${sig(gun.velocity)} m/s，穿透力是所需的 ${Math.floor(hit.fraction * 100)}%${stuckAt(target, hit.depth)}。`;
   if (!hit.cleared && !bounced) box.querySelector('.why')!.textContent += (state.health > 0.25 && shapeTip(shot.build, target, { charge: shot.charge, health: state.health })) || bottleneck(shot.build, gun, state.health);
+  if (job) {
+    const { after: j, status, ok, why } = job;
+    box.querySelector('h2')!.textContent = status === 'done' ? '訂單完成！' : status === 'failed' ? '訂單失敗' : j.type === 'burst' ? `第 ${j.shots} / ${j.tries} 炮：射穿` : ok ? `命中！${j.hits} / ${j.need}` : '這炮不算';
+    const measured = j.type === 'speed' ? `初速 ${sig(gun.velocity)} m/s，目標 ${j.limit} ±${Math.round(j.tol * 100)}%。`
+      : j.type === 'guard' ? (hit.cleared ? `穿出後 ${sig(hit.exitVelocity)} m/s，上限 ${j.limit}。` : `穿透力是所需的 ${Math.floor(hit.fraction * 100)}%。`)
+      : `軌道總損耗 ${sig(j.wear * 100, 2)}%，上限 ${j.limit}%。${hit.cleared ? '' : `穿透力是所需的 ${Math.floor(hit.fraction * 100)}%。`}`;
+    box.querySelector('.why')!.textContent = measured + (why ? why + '。' : '') + (status === 'going' ? `剩 ${j.tries - j.shots} 炮。` : status === 'failed' ? '客戶會再發新單。' : '');
+  }
   if (fault) box.querySelector('.why')!.textContent += '有一組「' + blown + '」爆了，今炮少了電。';
   if (wish && hit.cleared && !wish.ok) {
     const w = ask.wish!, { unit, label: what, tip } = RULES[w.kind];
     box.querySelector('.why')!.textContent += `加料未做到：${what}是 ${span(wish.value, wish.value, unit)}，要${RULES[w.kind].sign > 0 ? '高過' : '低過'} ${span(w.limit, w.limit, unit)}。${tip}。${ask.redo ? '' : '可以在留言補拍。'}`;
   }
   box.querySelector('dl')!.replaceChildren(...([
-    pair('影片觀看', count(shot.views)),
-    pay.clear > 0 && pair(ask.redo ? '重複的片，廣告費' : '完成留言', money(pay.clear)),
+    !job && pair('影片觀看', count(shot.views)),
+    !!job && pay.total > 0 && pair(job.status === 'done' ? '訂單餘款' : '訂金', money(pay.total)),
+    !job && pay.clear > 0 && pair(ask.redo ? '重複的片，廣告費' : '完成留言', money(pay.clear)),
     pay.wish > 0 && pair(`加料做到：${demand(ask.wish!)}`, `+${money(pay.wish)}`, 'up'),
-    pay.clear === 0 && pair(pay.fresh > 0 ? '有進步，廣告費' : '重複的片，廣告費', money(pay.total - pay.style)),
+    !job && pay.clear === 0 && pair(pay.fresh > 0 ? '有進步，廣告費' : '重複的片，廣告費', money(pay.total - pay.style)),
     pay.style > 0 && pair('炮夠型，多人看', `+${money(pay.style)}`),
     fee > 0 && pair('電費', `−${money(fee)}`),
     fault > 0 && pair('更換電容', `−${money(fault)}`),
@@ -604,7 +666,7 @@ function finish(shot: Shot) {
   const reply = $('reply');
   reply.hidden = !fresh;
   if (fresh) reply.replaceChildren(avatar(fresh), el('p', {}, el('b', {}, fresh.from), el('span', {}, fresh.text)));
-  $('again').textContent = fresh ? '接！拍下一條' : hit.cleared ? '拍下一條' : '返回工作台';
+  $('again').textContent = job ? (job.status === 'going' ? '下一炮' : '返回工作台') : fresh ? '接！拍下一條' : hit.cleared ? '拍下一條' : '返回工作台';
   box.hidden = false;
   $('money').textContent = money(state.money);
   audio.cash();

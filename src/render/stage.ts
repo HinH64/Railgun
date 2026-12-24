@@ -21,7 +21,7 @@ const CYAN: [number, number, number] = [1.6, 5, 6], AMBER: [number, number, numb
 const clamp = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = (x: number) => x * x * (3 - 2 * x);
 
-export interface ShotHooks { rail(): void; launch(): void; near(): void; impact(): void; depth(mm: number): void; layer(index: number): void; burst(): void; far(): void; end(): void }
+export interface ShotHooks { rail(): void; launch(): void; near(): void; impact(): void; depth(mm: number): void; layer(index: number): void; burst(): void; far(): void; smash(): void; end(): void }
 
 export class Stage {
   onPick: (slot: Slot) => void = () => {};
@@ -486,7 +486,7 @@ export class Stage {
     const dust = (count: number, tint: [number, number, number], size: number) => this.fx.burst(count * n, () => ({ kind: PUFF, at, v: [dir * rand(0.5, 6), spread(4), spread(4)], size: [0.14, size * rand(0.5, 1.4)], life: rand(0.7, 1.7), tint, alpha: 0.5, drag: 2.4 }));
     if (id === 'can') wet(44, [0.92, 0.74, 0.5], 0.3, 7 + 2 * P);
     else if (id === 'melon') { wet(60, [0.72, 0.09, 0.06], 0.42, 7 + 5 * P); this.debris(at, 34 * n, dir, 6 + 5 * P, 0.09, '#d8402f'); this.debris(at, 10 * n, dir, 6, 0.03, '#2a1b16'); this.debris(at, 8 * n, dir, 6 + 4 * P, 0.07, '#4f8a3c'); }
-    else if (id === 'paper') { this.debris(at, 34 * n, dir, 5 + 5 * P, 0.07, '#c8985c', 1.6); dust(8, [0.72, 0.55, 0.36], 0.5); }
+    else if (id === 'paper' || id === 'gate') { this.debris(at, 34 * n, dir, 5 + 5 * P, 0.07, '#c8985c', 1.6); dust(8, [0.72, 0.55, 0.36], 0.5); }
     else if (id === 'wood') { this.debris(at, 32 * n, dir, 7 + 4 * P, 0.075, '#d79a5c', 3.2); dust(18, [0.75, 0.55, 0.34], 0.9); }
     else if (id === 'fridge') { this.debris(at, 26 * n, dir, 6 + 6 * P, 0.09, '#efe3c0'); this.debris(at, 16 * n, dir, 8 + 5 * P, 0.07, '#8fcabb'); dust(14, [0.9, 0.86, 0.74], 0.8); }
     else if (id === 'safe') { this.debris(at, 26 * n, dir, 6 + 7 * P, 0.1, '#a9a298'); dust(26, [0.66, 0.62, 0.56], 1.3); }
@@ -518,6 +518,9 @@ export class Stage {
     const mach = gun.velocity / 343, id = target.id, soft = isSoft(target.layers[0].material);
     const heat = soft && id !== 'wood' ? 0 : clamp(0.28 + hit.impactVelocity / 1500), bore = Math.max(0.1, shape.r * scale * 1.45);
     let phase: 'rail' | 'exit' | 'flight' | 'near' | 'impact' | 'bounce' | 'after' = 'rail', t = 0, layer = -1, ended = false, struck = false;
+    // 後面有東西：夠慢就停在它前面，太快就打爛它
+    const pot = model.behind, held = pot && shot.job?.ok ? TARGET_X + pot.x - 0.8 - size : Infinity;
+    let smashed = false;
     const from = new T.Vector3(), v = new T.Vector3();
     const go = (p: typeof phase) => { phase = p; t = 0; from.copy(slug.position); };
     const finish = () => { if (!ended) { ended = true; hooks.end(); } };
@@ -670,7 +673,7 @@ export class Stage {
         }
       } else if (phase === 'impact') {
         // ---- 穿甲：慢鏡鑽入 ----
-        const far = back - TARGET_X, dur = Math.min(3.4, id === 'paper' || id === 'can' ? 0.3 + far * 0.17 : 0.8 + far * 0.42 + target.layers.length * 0.08), k = clamp(t / dur), p = hit.cleared ? k ** 1.15 : 1 - (1 - k) ** 2.4;
+        const far = back - TARGET_X, dur = Math.min(3.4, id === 'paper' || id === 'gate' || id === 'can' ? 0.3 + far * 0.17 : 0.8 + far * 0.42 + target.layers.length * 0.08), k = clamp(t / dur), p = hit.cleared ? k ** 1.15 : 1 - (1 - k) ** 2.4;
         const dx = far * p, mm = k === 1 ? hit.depth : Math.min(hit.depth, toMm(dx));
         this.pace = 0.3 + 0.25 * k;
         this.punch = -3 * (1 - k);
@@ -751,11 +754,13 @@ export class Stage {
         if (hit.cleared) {
           this.pace = k < 0.5 ? 0.16 + k * 0.3 : 1;
           slug.visible = slug.position.x < CLIFF_X;
-          slug.position.x += rt * (k < 0.5 ? 9 : 60);
+          if (slug.position.x < held) slug.position.x = Math.min(held, slug.position.x + rt * (held < Infinity ? 3.2 : k < 0.5 ? 9 : 60));
+          else slug.position.y = Math.max(0.16, slug.position.y - rt * 3.2);
+          if (pot && held === Infinity && !smashed && slug.position.x > TARGET_X + pot.x - 0.3) { smashed = true; pot.smash(P); hooks.smash(); }
           const view = Math.min(end, 5), d = (4.6 + view * 0.7) * this.wide(1.5);
           this.look.set(TARGET_X + end + 2 + 3 * P, AXIS + 0.5, -0.8);
           this.want.set(TARGET_X + end - view * 0.5 - d * 0.62, AXIS + d * 0.24, d * 0.8);
-          if (!struck && k > 1.05 && P > 0.6 && !soft) {
+          if (!struck && k > 1.05 && P > 0.6 && !soft && held === Infinity) {
             struck = true;
             hooks.far();
             const c = { x: CLIFF_X - 0.6, y: AXIS + 1, z: 0 };

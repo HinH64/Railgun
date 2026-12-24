@@ -165,8 +165,8 @@ export function fireGun(b: Build, { charge = 1, health = 1, heat: carry = 0, ene
   };
 }
 
-/** 發射後殘留的熱：散熱越快，下一炮越涼 */
-export const coolDown = (b: Build, heat: number) => heat / (1 + cooled(b, 'rate', 0.6) + statsOf(b, 'frame')!.vent);
+/** 發射後殘留的熱：散熱越快，下一炮越涼。pause 是兩炮之間的休息，連射時很短 */
+export const coolDown = (b: Build, heat: number, pause = 1) => heat / (1 + (cooled(b, 'rate', 0.6) + statsOf(b, 'frame')!.vent) * pause);
 
 /** 單一材料的穿深 (mm)：低速受強度限制，高速趨向流體極限 L√(ρp/ρt)；彈芯比靶軟會打折 */
 export function penetration(slug: { length: number; density: number; hardness: number }, velocity: number, mat: { density: number; strength: number; hardness: number; drag?: number }) {
@@ -180,8 +180,11 @@ export function penetration(slug: { length: number; density: number; hardness: n
 }
 
 export interface HitResult {
-  depth: number; total: number; fraction: number; cleared: boolean;
-  /** 能穿到目標厚度的幾多倍；射穿之後的餘力都計 */
+  /** 打入幾多 mm，只用來畫坑道和數件數 */
+  depth: number; total: number;
+  /** 進度 0..1：有的穿透力 ÷ 射穿全部所需的穿透力。不按 mm 計，否則厚而軟的夾層會佔去大部分進度 */
+  fraction: number; cleared: boolean;
+  /** 同上，但射穿之後的餘力都計，可以大過 1 */
   margin: number;
   impactVelocity: number; exitVelocity: number;
   shieldRatio: number | null;
@@ -198,28 +201,30 @@ export function hitTarget(b: Build, gun: GunResult, target: Target, offset = 0.4
   const mat = statsOf(b, 'projectile')!, frame = statsOf(b, 'frame')!;
   const total = totalMm(target), v = impactSpeed(b, gun, target);
   const slant = 1 + (1 - frame.accuracy) * offset * (0.5 + Math.log10(target.distance));
-  let budget = 1, depth = 0, shieldRatio: number | null = null;
+  let budget = 1, depth = 0, needed = 0, shieldRatio: number | null = null;
 
   if (target.shield) {
     shieldRatio = (0.5 * gun.slugMass * v * v) / (Math.PI * (b.slug.diameter / 2) ** 2) / target.shield;
     if (shieldRatio < 1) return { depth: 0, total, fraction: shieldRatio * 0.3, margin: shieldRatio * 0.3, cleared: false, impactVelocity: v, exitVelocity: 0, shieldRatio };
     budget -= 1 / shieldRatio;
   }
+  const power = budget;
   // 每過一層磨走約 0.6 個直徑的彈尖
   const tip = Math.min(0.5, (0.6 * b.slug.diameter) / gun.effectiveLength);
   target.layers.forEach((layer, i) => {
-    if (budget <= 0) return;
-    if (i) budget -= isSoft(layer.material) ? 0 : tip;
-    if (budget <= 0) return;
+    const worn = i && !isSoft(layer.material) ? tip : 0;
     const reach = penetration({ length: gun.effectiveLength, density: mat.density, hardness: mat.hardness }, v, MATERIALS[layer.material]) / slant;
     const need = layer.mm / reach;
+    needed += worn + need;
+    budget -= worn;
+    if (budget <= 0) return;
     depth += need > budget ? budget * reach : layer.mm;
     budget -= need;
   });
-  const cleared = depth >= total - 1e-9, progress = depth / total;
+  const cleared = depth >= total - 1e-9, margin = cleared ? Math.max(1, power / needed) : Math.min(0.999, power / needed);
   return {
-    depth, total, cleared, shieldRatio, impactVelocity: v,
-    fraction: target.shield ? 0.3 + 0.7 * progress : progress, margin: cleared ? 1 / (1 - Math.max(0, budget)) : progress,
+    depth, total, cleared, shieldRatio, impactVelocity: v, margin,
+    fraction: target.shield ? 0.3 + 0.7 * Math.min(1, margin) : Math.min(1, margin),
     exitVelocity: cleared ? v * Math.sqrt(Math.max(0, budget)) : 0,
   };
 }
@@ -264,10 +269,12 @@ export function shapeTip(b: Build, target: Target, condition: FireOptions = {}):
     const slug = { length, diameter }, next = { ...b, slug }, gun = fireGun(next, condition);
     if (!gun) continue;
     const f = hitTarget(next, gun, target).fraction;
-    if (f > top + 0.005 || (f >= 1 && top >= 1 && far(slug) < far(best))) { top = f; best = slug; }
+    if (f > top + 0.005 || (f >= 1 && (top < 1 || far(slug) < far(best)))) { top = f; best = slug; }
   }
-  if (top < was * 1.25 && !(top >= 1 && was < 0.97)) return null;
-  const dir = (x: number, y: number, more: string, less: string) => (y > x * 1.12 ? [more] : y < x * 0.88 ? [less] : []);
+  if (top < was * 1.25 && !(top >= 1 && was < 1)) return null;
+  // 改完就射得穿的話，少少改動都要講；否則太細的改動不值得提
+  const least = top >= 1 && was < 1 ? 0.005 : 0.12;
+  const dir = (x: number, y: number, more: string, less: string) => { const by = y / x - 1; return Math.abs(by) <= least ? [] : [(by > 0 ? more : less) + (Math.abs(by) < 0.12 ? '少少' : '')]; };
   const how = [...dir(b.slug.length, best.length, '調長', '縮短'), ...dir(b.slug.diameter, best.diameter, '調粗', '調幼')].join('、');
-  return how ? `先試免費的：彈芯${how}，${top >= 1 ? '同一支炮就有機會射穿' : `大約可以深 ${(top / was).toFixed(1)} 倍`}。` : null;
+  return how ? `先試免費的：彈芯${how}，${top >= 1 ? '同一支炮就有機會射穿' : `穿透力大約有 ${(top / was).toFixed(1)} 倍`}。` : null;
 }
