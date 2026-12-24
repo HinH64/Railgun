@@ -51,6 +51,12 @@ export function charge(raw: number) {
   hum.gain.gain.setTargetAtTime(0.03 + 0.09 * level, c.currentTime, 0.04);
 }
 
+/** 電容又滿一格：一下繼電器聲，越滿越高音；第 8 格即是充滿，響兩聲 */
+export function cell(i: number) {
+  noise(0.022, 0.32, 5200, 1800, { wet: 0.15 }); tone(300 + i * 55, 240 + i * 45, 0.045, 0.16, 'triangle');
+  if (i === 8) for (const [f, d] of [[880, 0.03], [1320, 0.12]]) tone(f, f, 0.22, 0.2, 'sine', d, 0.35);
+}
+
 export function stopCharge() {
   if (!hum || !ctx) return;
   const h = hum;
@@ -115,18 +121,36 @@ export function whoosh(power: number) {
   tone(260, 520 + 500 * power, 0.85, 0.06, 'sawtooth');
 }
 // ---------- 開炮儀式 ----------
-/** 彈芯滑入，炮閂鎖上 */
-export function load(rank: number) {
-  noise(0.45, 0.3, 900, 2600, { type: 'bandpass', q: 1.5, attack: 0.25 });
-  tone(70 - 8 * rank, 34, 0.35, 1, 'sine', 0.52, 0.2); noise(0.07, 0.9, 3500, 500, { delay: 0.52, wet: 0.35 });
-  for (const [f, v] of [[310, 0.25], [742, 0.16], [1290, 0.08]]) tone(f, f * 0.96, 0.4 + 0.15 * rank, v, 'triangle', 0.52, 0.4);
-  noise(0.04, 0.6, 5000, 1500, { delay: 0.65 }); tone(190, 120, 0.1, 0.5, 'triangle', 0.65);
+/** 裝彈每一步：開閂、放上托盤、入膛、關閂、鎖緊 */
+export function load(cue: 'open' | 'set' | 'ram' | 'shut' | 'lock', tier: number) {
+  const low = 1 - 0.18 * (tier - 1);
+  if (cue === 'open') { noise(0.05, 0.5, 4000, 900, { wet: 0.3 }); tone(240 * low, 150, 0.09, 0.4, 'triangle'); noise(0.3, 0.22, 700, 1700, { type: 'bandpass', q: 2, attack: 0.08, delay: 0.04, wet: 0.2 }); if (tier > 2) tone(180, 520, 0.8, 0.05, 'sawtooth', 0.1); }
+  if (cue === 'set') { noise(0.05, 0.55, tier < 2 ? 1400 : 3600, 500, { wet: 0.3 }); tone((tier < 2 ? 190 : 420) * low, 120, 0.12, 0.45, 'triangle', 0, 0.25); }
+  if (cue === 'ram') {
+    noise(0.42, 0.34, 900, 3000, { type: 'bandpass', q: 1.6, attack: 0.3, wet: 0.2 });
+    if (tier === 2) for (let i = 0; i < 9; i++) { noise(0.02, 0.3, 5000, 2000, { delay: i * 0.045 }); tone(620, 400, 0.03, 0.12, 'square', i * 0.045); }
+    if (tier > 2) tone(140, 620, 0.42, 0.09, 'sawtooth');
+  }
+  if (cue === 'shut') noise(0.12, 0.3, 1600, 700, { type: 'bandpass', q: 2, attack: 0.05 });
+  if (cue === 'lock') {
+    tone(70 - 8 * tier, 34, 0.35, 0.95, 'sine', 0, 0.2); noise(0.07, 0.85, 3500, 500, { wet: 0.35 });
+    for (const [f, v] of [[310, 0.25], [742, 0.16], [1290, 0.08]]) tone(f * low, f * low * 0.96, 0.4 + 0.15 * tier, v, 'triangle', 0, 0.4);
+    noise(0.04, 0.55, 5000, 1500, { delay: 0.12 }); tone(190, 120, 0.1, 0.45, 'triangle', 0.12);
+  }
 }
-/** 合閘：一下重擊，之後變壓器嗡嗡聲 */
-export function breaker(rank: number) {
+/** 插電／合閘：推動、逐相接通、最後一下重擊，之後變壓器嗡嗡聲 */
+export function breaker(cue: 'throw' | 'phase' | 'contact', rank: number) {
+  if (cue === 'throw') {
+    noise(0.28, 0.16, 500, 1500, { type: 'bandpass', q: 1.5, attack: 0.1, wet: 0.1 });
+    if (rank === 2) tone(210, 330, 0.3, 0.07, 'sawtooth');
+    if (rank > 2) for (let i = 0; i < 8; i++) { noise(0.025, 0.25, 4500, 1500, { delay: i * 0.075 }); tone(300 + i * 14, 240, 0.04, 0.12, 'square', i * 0.075); }
+    return;
+  }
+  if (cue === 'phase') { noise(0.05, 0.7, 5000, 900, { wet: 0.4 }); tone(150, 60, 0.16, 0.7, 'triangle', 0, 0.3); noise(0.12, 0.25, 9000, 4000, { type: 'highpass', delay: 0.01 }); return; }
   noise(0.06, 0.9, 5000, 700, { wet: 0.4 }); tone(95 - 15 * rank, 30, 0.3 + 0.15 * rank, 1, 'sine', 0, 0.35);
   noise(0.3, 0.35, 9000, 3000, { type: 'highpass', delay: 0.03 });
-  for (let i = 0; i < 2 * rank; i++) { const d = 0.16 + i * 0.13; noise(0.04, 0.4, 3000, 700, { delay: d, wet: 0.3 }); tone(240, 130, 0.07, 0.3, 'triangle', d); }
+  // 電容逐組接通
+  for (let i = 0; i < 2 * rank; i++) { const d = 0.42 + (i * 0.3) / (2 * rank); noise(0.04, 0.4, 3000, 700, { delay: d, wet: 0.3 }); tone(240, 130, 0.07, 0.3, 'triangle', d); }
   charge(0);
 }
 /** 解鎖：警號兩聲，然後突然靜下來 */
@@ -140,6 +164,23 @@ export function arm(rank: number) {
   // 靜下來之後的心跳
   for (let i = 0; i < 4; i++) { tone(52, 36, 0.16, 0.6, 'sine', 1.25 + i * 0.95); tone(48, 34, 0.16, 0.4, 'sine', 1.47 + i * 0.95); }
   cueing = false;
+}
+/** 揭蓋之後：支撐腳落地、炮口打開、可以發射 */
+export function lock(cue: 'guard' | 'jack' | 'cap' | 'ready', rank: number) {
+  if (cue === 'guard') { noise(0.03, 0.4, 5200, 1800); tone(700, 460, 0.05, 0.2, 'triangle'); noise(0.5, 0.16 + 0.05 * rank, 700, 260, { type: 'bandpass', q: 2, attack: 0.3, delay: 0.12 }); }
+  if (cue === 'jack') { noise(0.14, 0.6, 1100, 120, { wet: 0.4 }); tone(82, 34, 0.26, 0.5 + 0.14 * rank, 'sine', 0, 0.25); }
+  if (cue === 'cap') {
+    if (rank < 2) { tone(210, 620, 0.07, 0.5, 'sine'); noise(0.05, 0.3, 1800, 700); }
+    else if (rank === 2) { noise(0.05, 0.5, 4200, 1200, { wet: 0.3 }); noise(0.07, 0.6, 2600, 300, { delay: 0.32, wet: 0.4 }); tone(330, 180, 0.2, 0.35, 'triangle', 0.32, 0.4); }
+    else for (let i = 0; i < 8; i++) { noise(0.025, 0.34, 5600, 1800, { delay: i * 0.03, wet: 0.3 }); tone(380 + i * 34, 260, 0.05, 0.16, 'square', i * 0.03, 0.3); }
+  }
+  if (cue === 'ready') for (const d of [0, 0.11]) tone(rank > 1 ? 1180 : 880, rank > 1 ? 1180 : 880, 0.07, 0.2, 'square', d, 0.25);
+}
+/** 按下發射掣：掣聲、電容一下過放電 */
+export function trigger(rank: number) {
+  hush();
+  noise(0.03, 0.7, 4800, 1200); tone(300, 150, 0.05, 0.5, 'square');
+  tone(1100, 60, 0.28, 0.2 + 0.06 * rank, 'sawtooth', 0.05, 0.3); noise(0.24, 0.35, 5200, 400, { delay: 0.06, type: 'bandpass', q: 1.5 });
 }
 /** 外殼：打開是一連串鎖扣鬆開，合上是噴氣加一下悶響 */
 export function shell(open: boolean, loose: boolean) {
