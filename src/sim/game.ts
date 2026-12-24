@@ -4,7 +4,7 @@ import { ASKS, VISITOR, askAt, drawEncore, isKey, redos, showVisitor, targetFor,
 import { KINDS, type Target } from './targets';
 import { FULL_DATA } from './estimate';
 import { granted, measure } from './wish';
-import { BURST_PAUSE, TYPES, doneCount, judge, restock, type Job, type JobType, type Order, type Verdict } from './orders';
+import { BURST_PAUSE, ROUNDS, TYPES, doneCount, judge, restock, type Job, type JobType, type Order, type Verdict } from './orders';
 import { readLivery, stock, type Livery } from './livery';
 
 export interface GameState {
@@ -257,7 +257,8 @@ const readAsk = (a: Partial<Ask> | null | undefined): Ask | null => (a && KINDS[
 function readOrder(o: Partial<Order> | null | undefined, shots: number): Order | null {
   const j = o?.job as Partial<Job> | undefined, type = TYPES.find((t) => t === j?.type);
   if (!o || !j || !type || !KINDS[o.kind ?? ''] || KINDS[o.kind!].shield) return null;
-  const need = clamp(Math.round(num(j.need, 1)), 1, 9), tries = clamp(Math.round(num(j.tries, need)), need, 12), done = clamp(Math.round(num(j.shots, 0)), 0, tries - 1);
+  // 炮數跟現時規則，不跟存檔
+  const [need, tries] = ROUNDS[type], done = clamp(Math.round(num(j.shots, 0)), 0, tries - 1);
   return {
     key: `job-${type}`, kind: o.kind!, n: clamp(Math.round(num(o.n, 1)), 1, 40), bounty: clamp(num(o.bounty, 20), 0, 1e6), from: String(o.from).slice(0, 20), text: String(o.text).slice(0, 80),
     job: { type, need, tries, shots: done, hits: clamp(Math.round(num(j.hits, 0)), 0, Math.min(done, need - 1)), limit: clamp(num(j.limit, 100), 1, 1e4), tol: clamp(num(j.tol, 0), 0, 1), mass: clamp(num(j.mass, 0), 0, 10), wear: clamp(num(j.wear, 0), 0, 9), until: clamp(num(j.until, 0), 0, shots + 99) },

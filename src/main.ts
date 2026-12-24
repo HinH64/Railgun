@@ -152,7 +152,7 @@ function renderTargets() {
 /** 任務的短名 */
 const task = (a: Ask) => (a.job?.type === 'speed' ? `測速 ${a.job.limit} m/s` : a.job?.type === 'burst' ? `連射 ${label(targetFor(a))}` : label(targetFor(a)));
 /** 訂單進度 */
-const tally = ({ job: j }: Order) => (j.shots ? `成功 ${j.hits} / ${j.need}，剩 ${j.tries - j.shots} 炮` : j.tries > j.need ? `${j.tries} 炮內成功 ${j.need} 次` : `${j.need} 炮全中`);
+const tally = ({ job: j }: Order) => (j.need === 1 ? `${j.shots ? '剩' : '最多'} ${j.tries - j.shots} 炮` : j.shots ? `成功 ${j.hits} / ${j.need}，剩 ${j.tries - j.shots} 炮` : `${j.need} 炮全中`);
 const quitButton = () => press('放棄連射測試', () => { if (!busy) commit(abandon(state)); });
 
 /** 目前設計對目標的估計；同一支炮只計一次 */
@@ -645,8 +645,8 @@ function finish(shot: Shot) {
       : `初速 ${sig(gun.velocity)} m/s，穿透力是所需的 ${Math.floor(hit.fraction * 100)}%${stuckAt(target, hit.depth)}。`;
   if (!hit.cleared && !bounced) box.querySelector('.why')!.textContent += (state.health > 0.25 && shapeTip(shot.build, target, { charge: shot.charge, health: state.health })) || bottleneck(shot.build, gun, state.health);
   if (job) {
-    const { after: j, status, ok, why } = job;
-    box.querySelector('h2')!.textContent = status === 'done' ? '訂單完成！' : status === 'failed' ? '訂單失敗' : j.type === 'burst' ? `第 ${j.shots} / ${j.tries} 炮：射穿` : ok ? `命中！${j.hits} / ${j.need}` : '這炮不算';
+    const { after: j, status, why } = job;
+    box.querySelector('h2')!.textContent = status === 'done' ? '訂單完成！' : status === 'failed' ? '訂單失敗' : j.type === 'burst' ? `第 ${j.shots} / ${j.tries} 炮：射穿` : '這炮不算';
     const measured = j.type === 'speed' ? `初速 ${sig(gun.velocity)} m/s，目標 ${j.limit} ±${Math.round(j.tol * 100)}%。`
       : j.type === 'guard' ? (hit.cleared ? `穿出後 ${sig(hit.exitVelocity)} m/s，上限 ${j.limit}。` : `穿透力是所需的 ${Math.floor(hit.fraction * 100)}%。`)
       : `軌道總損耗 ${sig(j.wear * 100, 2)}%，上限 ${j.limit}%。${hit.cleared ? '' : `穿透力是所需的 ${Math.floor(hit.fraction * 100)}%。`}`;
@@ -659,7 +659,7 @@ function finish(shot: Shot) {
   }
   box.querySelector('dl')!.replaceChildren(...([
     !job && pair('影片觀看', count(shot.views)),
-    !!job && pay.total > 0 && pair(job.status === 'done' ? '訂單餘款' : '訂金', money(pay.total)),
+    !!job && pay.total > 0 && pair(job.status !== 'done' ? '訂金' : job.after.need > 1 ? '訂單餘款' : '訂單報酬', money(pay.total)),
     !job && pay.clear > 0 && pair(ask.redo ? '重複的片，廣告費' : '完成留言', money(pay.clear)),
     pay.wish > 0 && pair(`加料做到：${demand(ask.wish!)}`, `+${money(pay.wish)}`, 'up'),
     !job && pay.clear === 0 && pair(pay.fresh > 0 ? '有進步，廣告費' : '重複的片，廣告費', money(pay.total - pay.style)),

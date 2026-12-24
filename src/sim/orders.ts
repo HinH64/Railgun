@@ -50,11 +50,12 @@ export const LEVELS: Record<JobType, Level[]> = {
     { from: 13, kind: 'butt', n: 5, limit: 15 }, { from: 15, kind: 'butt', n: 8, limit: 15 }, { from: 18, kind: 'rha', n: 4, limit: 15 }, { from: 21, kind: 'armour', n: 1, limit: 10 },
   ],
 };
-const ROUNDS: Record<JobType, [need: number, tries: number]> = { speed: [3, 5], guard: [1, 3], burst: [5, 5] };
+/** 單發的單中一次就完成：砌好了再重複射只是苦工。只有連射本身就是考耐用 */
+export const ROUNDS: Record<JobType, [need: number, tries: number]> = { speed: [1, 3], guard: [1, 3], burst: [5, 5] };
 /** 片酬是同期留言的幾多倍：要多射幾炮，條件也更嚴 */
-const PAY: Record<JobType, number> = { speed: 1.2, guard: 0.8, burst: 2 };
+const PAY: Record<JobType, number> = { speed: 0.8, guard: 0.8, burst: 2 };
 const TALK: Record<JobType, [from: string, text: string][]> = {
-  speed: [['彈道實驗室', '我哋要校準測速儀，初速要準，5 炮入面中 3 炮就得'], ['材料測試中心', '做衝擊實驗，炮炮都要差唔多速度'], ['風洞組', '唔使射爛嘢，射得準速度就得']],
+  speed: [['彈道實驗室', '我哋要校準測速儀，初速一定要準'], ['材料測試中心', '做衝擊實驗，速度差少少都唔得'], ['風洞組', '唔使射爛嘢，射得準速度就得']],
   guard: [['特別行動組', '鋼板後面係人質（今次用花樽代替），唔好傷到佢'], ['文物保護處', '門要射開，後面個古董花樽唔可以爛']],
   burst: [['國防採購處', '連射 5 炮，中途唔准維修。支炮頂唔頂得順？'], ['邊境防衛隊', '我哋要耐用，唔係要靚。5 炮，炮炮要穿']],
 };

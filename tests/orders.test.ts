@@ -78,19 +78,17 @@ describe('訂單板', () => {
 
 describe('Lab：初速要準', () => {
   const v = fireGun(STRONG)!.velocity, mass = fireGun(STRONG)!.slugMass;
-  it('連中三次收足片酬，期間可以改炮', () => {
-    let s = withOrder('speed', STRONG, { limit: v, tol: 0.1, mass: mass * 0.9 });
-    const { bounty } = s.orders[0];
-    let paid = 0;
-    for (let i = 1; i <= 3; i++) {
-      expect(lockedBy(s)).toBeNull();
-      const r = shoot(s, 1, half)!;
-      expect(r.shot.job).toMatchObject({ ok: true, status: i < 3 ? 'going' : 'done' });
-      paid += r.shot.pay.total; s = r.state;
-    }
-    expect(paid).toBe(bounty);
-    expect(s.jobs.speed).toBe(1);
-    expect(s.pick.startsWith('job-')).toBe(false);
+  it('命中一次就完成，一次過收足片酬', () => {
+    const s = withOrder('speed', STRONG, { limit: v, tol: 0.1, mass: mass * 0.9 }), r = shoot(s, 1, half)!;
+    expect(lockedBy(s)).toBeNull();
+    expect(r.shot.job).toMatchObject({ ok: true, status: 'done' });
+    expect(r.shot.pay.total).toBe(s.orders[0].bounty);
+    expect(r.state.jobs.speed).toBe(1);
+    expect(r.state.pick.startsWith('job-')).toBe(false);
+  });
+  it('舊存檔「5 炮中 3 次」的單會改用新規則', () => {
+    const { job } = load(JSON.stringify(withOrder('speed', STRONG, { need: 3, tries: 5, hits: 2, shots: 4 }))).state.orders.find((o) => o.job.type === 'speed')!;
+    expect(job).toMatchObject({ need: 1, tries: 3, hits: 0, shots: 2 });
   });
   it('太快、太慢、彈芯太輕都不算，餘下炮數不夠就失敗', () => {
     const why = (limit: number, m = 0) => shoot(withOrder('speed', STRONG, { limit, tol: 0.05, mass: m }), 1, half)!.shot.job!;
