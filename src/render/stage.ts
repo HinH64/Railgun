@@ -5,10 +5,11 @@ import type { Shot } from '../sim/game';
 import type { Target } from '../sim/targets';
 import { Bolts, Chips, Domes, GLOW, PUFF, Particles, STREAK, machCone, noiseTex, rand, spread, type V } from './fx';
 import { isSoft } from '../sim/targets';
-import { AXIS, SCALE, breakerKey, buildBreaker, buildCables, buildLoader, buildSlot, feedPath, layout, loaderKey, railLength, slotKey, slugMesh, slugSize } from './gun';
+import { AXIS, SCALE, breakerKey, buildBreaker, buildCables, buildLoader, buildMeter, buildSlot, feedPath, layout, loaderKey, meterKey, railLength, slotKey, slugMesh, slugSize } from './gun';
 import { M, box, cyl, group, dispose } from './kit';
 import { CUES, type Loader } from './loader';
 import { CONTACT, type Breaker } from './breaker';
+import { FULL, type Meter } from './meter';
 import { applyLivery, fillBoards } from './paint';
 import { moveShell, type Shell } from './shell';
 import { stock, type Livery } from '../sim/livery';
@@ -37,6 +38,8 @@ export class Stage {
   onShell: (open: boolean, loose: boolean) => void = () => {};
   /** 裝彈做到哪一步 */
   onLoad: (cue: LoadCue) => void = () => {};
+  /** 充電：又滿一格；i 是第幾格，8 就是充滿 */
+  onCell: (i: number) => void = () => {};
   /** 插電／合閘：開始推、其中一相接通、全部接通 */
   onPower: (cue: PowerCue) => void = () => {};
   private open = 0;
@@ -94,13 +97,14 @@ export class Stage {
   private armed = false;
   private sinceBreaker = 9;
   private loader: Loader | null = null;
-  private loadKey = '';
   /** 裝彈進度；goal 跟着推桿走，done 之後一路做到鎖好 */
   private round: { t: number; goal: number; done: boolean; fast: boolean } | null = null;
   /** 裝彈時鏡頭借去炮尾；k 是借了幾多，from 是原來的位置 */
   private peek: { at: 'breech' | 'switch'; k: number; pos: T.Vector3; look: T.Vector3; eye: T.Vector3; spot: T.Vector3 } | null = null;
   private breakerBox: Breaker | null = null;
-  private breakKey = '';
+  private meter: Meter | null = null;
+  private filled = 0;
+  private rigs = new Map<string, { key: string; it: { group: T.Group } | null }>();
   /** 電力由接觸點走到炮的路線 */
   private route: T.Vector3[] = [];
   /** 插電／合閘的進度，同裝彈一樣跟着推桿；過了 CONTACT 才真正有電 */
@@ -323,20 +327,9 @@ export class Stage {
     this.slots.get('cap')?.traverse((o) => { o.userData.cast ??= o.castShadow; o.castShadow = o.userData.cast && !covered; });
     this.vents = [];
     this.slots.get('power')?.traverse((o) => { if (o.userData.fume) this.vents.push(o); });
-    const key = loaderKey(build);
-    if (key !== this.loadKey) {
-      this.loadKey = key;
-      if (this.loader) dispose(this.loader.group);
-      this.loader = buildLoader(build);
-      if (this.loader) this.gun.add(this.loader.group);
-    }
-    const plugKey = breakerKey(build);
-    if (plugKey !== this.breakKey) {
-      this.breakKey = plugKey;
-      if (this.breakerBox) dispose(this.breakerBox.group);
-      this.breakerBox = buildBreaker(build);
-      if (this.breakerBox) this.gun.add(this.breakerBox.group);
-    }
+    this.loader = this.swap('loader', loaderKey(build), () => buildLoader(build));
+    this.breakerBox = this.swap('breaker', breakerKey(build), () => buildBreaker(build));
+    this.meter = this.swap('meter', meterKey(build), () => buildMeter(build));
     this.route = feedPath(build);
     if (this.cables) dispose(this.cables);
     this.cables = buildCables(build);
@@ -353,6 +346,16 @@ export class Stage {
     }
     this.dress(this.coat.livery, this.coat.marks);
     this.select(this.selected);
+  }
+  /** 會動的附加機構：key 變了才重砌 */
+  private swap<K extends { group: T.Group }>(name: string, key: string, make: () => K | null): K | null {
+    const had = this.rigs.get(name);
+    if (had?.key === key) return had.it as K | null;
+    if (had?.it) dispose(had.it.group);
+    const it = make();
+    if (it) this.gun.add(it.group);
+    this.rigs.set(name, { key, it });
+    return it;
   }
   private get shell() { return this.slots.get('frame')?.userData.shell as Shell | undefined; }
   /** 上色、編號和擊破標記 */
@@ -377,7 +380,7 @@ export class Stage {
       if (!this.calm) { this.trauma = Math.max(this.trauma, 0.16); this.fx.burst(s.loose ? 10 : 26, () => ({ kind: PUFF, at: { x: rand(0.4, len), y: AXIS + rand(-0.4, 0.5), z: 0.45 }, v: [spread(0.3), rand(-0.1, 0.5), rand(0.8, 2.2)], size: [0.06, rand(0.2, 0.55)], life: rand(0.5, 1.1), tint: STEAM, alpha: 0.4, drag: 2.6 })); }
     }
     const rattle = this.calm ? 0 : clamp(q) ** 2 * (s.loose ? 1.5 : 0.5) + (firing && !this.blast ? 1 : 0);
-    moveShell(s, this.open, this.round || this.closed || firing ? null : this.selected, this.round && this.round.t > 0 && this.round.t < 0.9 ? 1 : 0, rattle, Math.min(0.06, step), this.clock);
+    moveShell(s, this.open, firing ? null : this.closed ? 'cap' : this.round ? null : this.selected, this.round && this.round.t > 0 && this.round.t < 0.9 ? 1 : 0, rattle, Math.min(0.06, step), this.clock);
   }
 
   // ---------- 開炮儀式 ----------
@@ -456,6 +459,8 @@ export class Stage {
   }
   /** 跳掣：電閘彈開，彈芯仍在膛內 */
   trip() {
+    // 電容洩壓：一下過噴出白煙
+    if (!this.calm && this.build) this.capsAt(layout(this.build), (p) => this.fx.burst(9, () => ({ kind: PUFF, at: p, v: [spread(0.5), rand(0.3, 1.4), rand(0.6, 2.2)], size: [0.06, rand(0.3, 0.65)], life: rand(0.7, 1.5), tint: STEAM, alpha: 0.45, drag: 2.2 })));
     this.closed = false; this.charge = 0; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.4);
     if (this.toggle) Object.assign(this.toggle, { goal: 0, done: false, tripped: true });
     const s = this.breakerBox;
@@ -990,6 +995,7 @@ export class Stage {
     this.ceremony(real);
     this.fumes(real);
     this.skins(dt, real, q);
+    this.gauge(real);
     if (!this.update) this.charging(q, real);
     if (this.pop) {
       this.pop.t += real * 3.2;
@@ -1018,6 +1024,35 @@ export class Stage {
     p.center.set(clamp(c.x / 2 + 0.5), clamp(c.y / 2 + 0.5));
     p.render(real);
     this.camera.position.copy(keep); // 震動只影響畫面，不影響鏡頭真正位置
+  }
+
+  /** 電量燈、電壓錶和電容本身的反應 */
+  private gauge(real: number) {
+    const q = this.charge, caps = this.slots.get('cap'), at = this.build && layout(this.build), rising = q > this.lastCharge + 1e-5;
+    this.lastCharge = q;
+    const n = this.meter?.show(q, real, this.clock) ?? 0;
+    if (n > this.filled && q > 0) {
+      this.onCell(n);
+      if (n === FULL && !this.calm) { this.trauma = Math.max(this.trauma, 0.22); this.capsAt(at, (p) => this.fx.emit({ kind: GLOW, at: p, size: [0.7, 0.15], life: 0.3, hot: [0.9, 2.6, 2.8] })); }
+    }
+    this.filled = n;
+    const hot = this.meter ? clamp((q - 1) / (this.meter.limit - 1)) : 0;
+    // 越滿震得越密；過充就明顯搖
+    if (caps) caps.position.set(this.calm ? 0 : Math.sin(this.clock * 83) * (0.003 * clamp(q) ** 3 + 0.014 * hot), this.calm ? 0 : Math.abs(Math.sin(this.clock * 67)) * 0.02 * hot, 0);
+    if (this.calm || !at) return;
+    // 充緊電時，光點不停由電源沿電纜送過來
+    if (rising && this.route.length) this.every('flow', 26, real, () => {
+      const i = Math.floor(((this.clock * 1.7 + rand(0.12)) % 1) * this.route.length);
+      this.fx.emit({ kind: GLOW, at: this.route[i], size: [0.09 + 0.04 * this.rank, 0.03], life: 0.2, hot: [0.6, 1.7, 2] });
+    });
+    if (q > 1) this.capsAt(at, (p, i) => this.every('fumecap' + i, 3 + 13 * hot, real, () => this.fx.emit({ kind: PUFF, at: { x: p.x + spread(0.15), y: p.y + 0.15, z: p.z }, v: [spread(0.15), rand(0.4, 0.9), rand(0.05, 0.3)], size: [0.05, rand(0.2, 0.4)], life: rand(0.6, 1.2), tint: hot > 0.6 ? SMOKE : STEAM, alpha: 0.22 + 0.2 * hot, drag: 1.4 })));
+  }
+  private lastCharge = 0;
+  /** 逐列電容正面的位置，最多八列 */
+  private capsAt(at: ReturnType<typeof layout> | null, run: (p: V, i: number) => void) {
+    if (!at || !this.build) return;
+    const deck = !!idOf(this.build, 'frame');
+    [...new Set(at.cap.filter((c) => c[2]).map((c) => c[0]))].slice(0, 8).forEach((x, i) => run({ x, y: deck ? 0.45 : 0.55, z: deck ? 0.62 : 0.35 }, i));
   }
 
   /** 充電：電弧、吸入的能量、浮起的碎石 */

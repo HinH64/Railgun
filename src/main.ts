@@ -67,6 +67,7 @@ try {
   throw e;
 }
 stage.onShell = audio.shell;
+stage.onCell = audio.cell;
 stage.onPower = (cue) => audio.breaker(cue, stage.rank);
 stage.onLoad = (cue) => audio.load(cue, tierOf(state.build, 'rail'));
 stage.onPick = (s) => { if (!busy) { slot = s; render(); openShop(true); } };

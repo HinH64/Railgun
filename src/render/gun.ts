@@ -7,6 +7,8 @@ import { buildShell, type Rig } from './carriage';
 import { bake, skin } from './shell';
 import { OUTLET, fusePower, lead, powerModel } from './power';
 import { Breaker, leadWire } from './breaker';
+import { Meter, type CapSpot } from './meter';
+import { bankOf } from '../sim/physics';
 import { CHAMBER, Loader, RACK } from './loader';
 
 /** 場景裡炮管中心的高度，彈道和目標都用它 */
@@ -340,6 +342,17 @@ export function buildLoader(b: Build): Loader | null {
   l.group.position.y = Y;
   l.group.userData.slot = 'rail';
   return l;
+}
+
+/** 電量燈和電壓錶；沒有電容就沒有。燈只裝在每列最前那組，後面的看不見 */
+export const meterKey = (b: Build) => [...plan(b).cap, !!idOf(b, 'frame'), tierOf(b, 'rail'), railLength(b)].join();
+export function buildMeter(b: Build): Meter | null {
+  const at = plan(b), r = tierOf(b, 'rail'), front = new Map<number, CapSpot>();
+  if (!tierOf(b, 'cap')) return null;
+  for (const [x, z, id] of at.cap) if (id && z >= (front.get(x)?.z ?? -Infinity)) front.set(x, { x, z, y: at.deck ? 0.13 : 0, tier: PART[id].tier, scale: SIZE.cap[PART[id].tier] });
+  const m = new Meter([...front.values()], bankOf(b).overcharge, { x0: at.deck ? 1.35 : 0.2, x1: at.muzzle - 0.35, y: Y - [0.3, 0.3, 0.44, 0.58][r] - 0.08, z: [0.25, 0.25, 0.38, 0.5][r] + 0.15 }, [at.deck ? at.nose + 1 : 1.9, 1.35]);
+  m.group.userData.slot = 'cap';
+  return m;
 }
 
 /** 電閘或者插頭；沒有電源就沒有 */

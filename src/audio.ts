@@ -51,6 +51,12 @@ export function charge(raw: number) {
   hum.gain.gain.setTargetAtTime(0.03 + 0.09 * level, c.currentTime, 0.04);
 }
 
+/** 電容又滿一格：一下繼電器聲，越滿越高音；第 8 格即是充滿，響兩聲 */
+export function cell(i: number) {
+  noise(0.022, 0.32, 5200, 1800, { wet: 0.15 }); tone(300 + i * 55, 240 + i * 45, 0.045, 0.16, 'triangle');
+  if (i === 8) for (const [f, d] of [[880, 0.03], [1320, 0.12]]) tone(f, f, 0.22, 0.2, 'sine', d, 0.35);
+}
+
 export function stopCharge() {
   if (!hum || !ctx) return;
   const h = hum;
