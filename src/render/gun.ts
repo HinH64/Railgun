@@ -5,7 +5,8 @@ import { PART, idOf, qtyOf, tierOf, unitsOf, type Build, type Slot, type Slug, t
 import { M, box, cable, cyl, group, torus } from './kit';
 import { buildShell, type Rig } from './carriage';
 import { bake, skin } from './shell';
-import { OUTLET, fusePower, powerModel } from './power';
+import { OUTLET, fusePower, lead, powerModel } from './power';
+import { Breaker, leadWire } from './breaker';
 import { CHAMBER, Loader, RACK } from './loader';
 
 /** 場景裡炮管中心的高度，彈道和目標都用它 */
@@ -200,7 +201,7 @@ const HALF = 0.9, DECK = 1, HOUSE = -1.7;
 /** 電源拖車：離炮尾多遠、車板多高、向正面偏多少（免得被炮塔擋住） */
 const HITCH = 1.3, BED = 0.42, ASIDE = 0.85;
 
-export interface Layout { muzzle: number; left: number; right: number; back: number; front: number; cap: Spot[]; power: Spot[]; cooling: Spot[]; armature: [number, number]; projectile: [number, number] }
+export interface Layout { muzzle: number; left: number; right: number; back: number; front: number; cap: Spot[]; power: Spot[]; cooling: Spot[]; armature: [number, number]; projectile: [number, number]; /** 電閘立在哪裡；第 1 級是要插電那部電源 */ breaker: [number, number] }
 interface Plan extends Layout { deck: boolean; nose: number; tail: number; trailer: Rig['trailer'] }
 
 /** 場景裡的炮管長度：節數多時稍為壓縮，免得走出工作台 */
@@ -244,17 +245,19 @@ function plan(b: Build): Plan {
     x += deck ? -w : w;
   }
   const tail = Math.min(cap.left - 0.12, deck && units[0] ? x - 0.08 : 0, -1.65), heavy = source.filter((u) => u.tier > 1);
-  const power = columns(source.filter((u) => u.tier !== 1), POWER_GRID, deck ? tail - HITCH : cap.left - 0.35);
+  const power = columns(source.filter((u) => u.tier !== 1), POWER_GRID, deck ? tail - HITCH : cap.left - (heavy.length ? 1.15 : 0.35));
   const wall = columns(source.filter((u) => u.tier === 1), POWER_GRID, deck ? (heavy.length ? power.left - 0.25 : tail - 0.7) : Math.min(tail, power.left) - 0.35);
   const trailer = deck && heavy.length ? { x0: power.left, x1: tail - HITCH, half: Math.max(...power.at.map((q) => Math.abs(q[1]) + POWER_GRID[PART[q[2]!].tier].d / 2)), bed: BED - Y, z: ASIDE } : null;
   if (trailer) for (const q of power.at) q[1] += ASIDE;
   const at = [...power.at, ...wall.at], depth = Math.max(...at.map((q) => Math.abs(q[1])));
-  return { muzzle, deck, nose, tail, trailer, left: Math.min(tail - 0.5, power.left - 0.1, wall.left), right: muzzle, cap: cap.at, power: at, cooling, armature: RACK.armature, projectile: RACK.projectile, back: Math.max(2.3, depth + 1.2), front: Math.max(3, depth + 1.2) };
+  const first = [...wall.at].sort((p, q) => q[1] - p[1] || q[0] - p[0])[0];
+  const breaker: [number, number] = heavy.length ? [(deck ? tail : cap.left) - 0.68, deck ? 1 : 0.6] : first ? [first[0], first[1]] : [0, 0];
+  return { breaker, muzzle, deck, nose, tail, trailer, left: Math.min(tail - 0.5, power.left - 0.1, wall.left), right: muzzle, cap: cap.at, power: at, cooling, armature: RACK.armature, projectile: RACK.projectile, back: Math.max(2.3, depth + 1.2), front: Math.max(3, depth + 1.2) };
 }
 /** 給場景用：換成場景的單位 */
 export function layout(b: Build): Layout {
   const p = plan(b), k = (v: number) => v * SCALE, spot = ([x, z, id]: Spot): Spot => [k(x), k(z), id], xz = ([x, z]: [number, number]): [number, number] => [k(x), k(z)];
-  return { muzzle: k(p.muzzle), left: k(p.left), right: k(p.right), back: k(p.back), front: k(p.front), cap: p.cap.map(spot), power: p.power.map(spot), cooling: p.cooling.map(spot), armature: xz(p.armature), projectile: xz(p.projectile) };
+  return { muzzle: k(p.muzzle), left: k(p.left), right: k(p.right), back: k(p.back), front: k(p.front), cap: p.cap.map(spot), power: p.power.map(spot), cooling: p.cooling.map(spot), armature: xz(p.armature), projectile: xz(p.projectile), breaker: xz(p.breaker) };
 }
 
 /** 炮身要遷就的尺寸：同款的一組電容一段側門 */
@@ -339,15 +342,52 @@ export function buildLoader(b: Build): Loader | null {
   return l;
 }
 
+/** 電閘或者插頭；沒有電源就沒有 */
+export const breakerKey = (b: Build) => [tierOf(b, 'power'), mainUnit(b), plan(b).breaker].join();
+const mainUnit = (b: Build) => { const at = plan(b); return at.power.find((q) => q[2] && q[0] === at.breaker[0] && q[1] === at.breaker[1])?.[2] ?? null; };
+export function buildBreaker(b: Build): Breaker | null {
+  const rank = tierOf(b, 'power'), [x, z] = plan(b).breaker;
+  if (!rank) return null;
+  const s = new Breaker({ rank, x, z, id: mainUnit(b) });
+  s.group.userData.slot = 'power';
+  return s;
+}
+/** 電力行的路線：由接觸點沿電纜去到炮尾或電容，場景單位 */
+export function feedPath(b: Build): T.Vector3[] {
+  const at = plan(b), rank = tierOf(b, 'power'), routes = feeds(b), v = (l: V3[]) => new T.CatmullRomCurve3(l.map((p) => new T.Vector3(...p).multiplyScalar(SCALE))).getPoints(24);
+  if (!rank) return [];
+  if (rank > 1) return v(routes.out!);
+  const i = at.power.findIndex((q) => q[0] === at.breaker[0] && q[1] === at.breaker[1]), l = lead(mainUnit(b)!), [x, z] = at.breaker, on = ([a, y, c]: V3): V3 => [a + x, y, c + z];
+  return [...v([on(l.contact), on([l.contact[0] + l.out[0] * 0.26, l.contact[1], l.contact[2] + l.out[2] * 0.26]), on(l.root)]), ...v(routes.each[i])];
+}
+type V3 = [number, number, number];
+/** 每部電源的電纜；有電閘就先入電閘，再由一條粗纜入炮 */
+function feeds(b: Build): { each: V3[][]; out: V3[] | null } {
+  const at = plan(b), last = at.cap[at.cap.length - 1], main = tierOf(b, 'power') > 1, [bx, bz] = at.breaker;
+  const gunEnd = (z: number): V3 => (at.deck ? [at.tail + 0.06, 0.42, z] : [last[0] - 0.2, 0.2, last[1] * 0.5 + z * 0.2]);
+  const each = at.power.filter((q) => q[2]).map(([x, z, id]): V3[] => {
+    const [ox, oy, oz] = OUTLET[id!].map((v) => v * SIZE.power[PART[id!].tier]), up = at.deck && PART[id!].tier > 1 ? BED : 0, sx = x + ox, sz = z + oz;
+    const end: V3 = main ? [bx - 0.2, 0.2, bz + Math.max(-0.15, Math.min(0.15, sz - bz))] : gunEnd(at.deck ? sz * 0.4 : z);
+    return [[sx, up + oy, sz], [sx + (end[0] - sx) * 0.35, up + 0.05, sz + (end[2] - sz) * 0.2], [sx + (end[0] - sx) * 0.75, at.deck && !main ? 0.2 : 0.06, (sz + end[2]) / 2], end];
+  });
+  const end = gunEnd(at.deck ? bz * 0.4 : bz);
+  return { each, out: main ? [[bx + 0.2, 0.2, bz], [bx + (end[0] - bx) * 0.55, 0.07, bz], [bx + (end[0] - bx) * 0.8, 0.12, (bz + end[2]) / 2], end] : null };
+}
+
 /** 電纜：炮尾法蘭接一大束，在炮閂前面貼住兩側落到甲板；電源和冷卻各自拉線 */
 export function buildCables(build: Build): T.Group {
   const g = new T.Group(), at = plan(build), parts: T.Object3D[] = [];
   const c = tierOf(build, 'cap'), r = tierOf(build, 'rail'), base = at.deck ? DECK : 0.05;
-  // 電源接去炮尾底；沒有炮架就直接接電容
-  for (const [x, z, id] of at.power) if (id) {
-    const [ox, oy, oz] = OUTLET[id].map((v) => v * SIZE.power[PART[id].tier]), up = at.deck && PART[id].tier > 1 ? BED : 0, sx = x + ox, sz = z + oz, last = at.cap[at.cap.length - 1];
-    const end: [number, number, number] = at.deck ? [at.tail + 0.06, 0.42, sz * 0.4] : [last[0] - 0.2, 0.2, last[1] * 0.5 + z * 0.2];
-    parts.push(cable([[sx, up + oy, sz], [sx + (end[0] - sx) * 0.35, up + 0.05, sz * 0.8], [sx + (end[0] - sx) * 0.75, at.deck ? 0.2 : 0.05, (sz + end[2]) / 2], end], M.rubber, 0.045));
+  const { each, out } = feeds(build);
+  parts.push(...each.map((l) => cable(l, M.rubber, 0.045)));
+  if (out) parts.push(cable(out, M.rubber, 0.075));
+  // 其餘的第 1 級電源平時已經插好；要用手插的那一部在 breaker.ts
+  for (const [x, z, id] of at.power) if (id && PART[id].tier === 1 && !(tierOf(build, 'power') === 1 && x === at.breaker[0] && z === at.breaker[1])) {
+    const l = lead(id), end = l.make(), c = new T.Vector3(...l.contact);
+    end.position.copy(c);
+    const one = group(end, new T.Mesh(leadWire(c, new T.Vector3(...l.out).normalize(), new T.Vector3(...l.root), l.r), l.wire));
+    one.position.set(x, 0, z);
+    parts.push(one);
   }
   if (c && r) {
     const n = [0, 4, 8, 12][r];

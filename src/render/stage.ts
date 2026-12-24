@@ -5,9 +5,10 @@ import type { Shot } from '../sim/game';
 import type { Target } from '../sim/targets';
 import { Bolts, Chips, Domes, GLOW, PUFF, Particles, STREAK, machCone, noiseTex, rand, spread, type V } from './fx';
 import { isSoft } from '../sim/targets';
-import { AXIS, SCALE, buildCables, buildLoader, buildSlot, layout, loaderKey, railLength, slotKey, slugMesh, slugSize } from './gun';
+import { AXIS, SCALE, breakerKey, buildBreaker, buildCables, buildLoader, buildSlot, feedPath, layout, loaderKey, railLength, slotKey, slugMesh, slugSize } from './gun';
 import { M, box, cyl, group, dispose } from './kit';
 import { CUES, type Loader } from './loader';
+import { CONTACT, type Breaker } from './breaker';
 import { applyLivery, fillBoards } from './paint';
 import { moveShell, type Shell } from './shell';
 import { stock, type Livery } from '../sim/livery';
@@ -23,6 +24,9 @@ const clamp = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = (x: number) => x * x * (3 - 2 * x);
 
 export type LoadCue = keyof typeof CUES | 'lock';
+export type PowerCue = 'throw' | 'phase' | 'contact';
+/** 每級電閘自動做完要幾多秒 */
+const THROW_TIME = [1.3, 1.2, 1.7];
 /** 自動裝彈要幾多秒 */
 const LOAD_TIME = 2.5;
 export interface ShotHooks { rail(): void; launch(): void; near(): void; impact(): void; depth(mm: number): void; layer(index: number): void; burst(): void; far(): void; end(): void }
@@ -33,6 +37,8 @@ export class Stage {
   onShell: (open: boolean, loose: boolean) => void = () => {};
   /** 裝彈做到哪一步 */
   onLoad: (cue: LoadCue) => void = () => {};
+  /** 插電／合閘：開始推、其中一相接通、全部接通 */
+  onPower: (cue: PowerCue) => void = () => {};
   private open = 0;
   private blast = false;
   private coat: { livery: Livery; marks: string[] } = { livery: stock(), marks: [] };
@@ -92,7 +98,13 @@ export class Stage {
   /** 裝彈進度；goal 跟着推桿走，done 之後一路做到鎖好 */
   private round: { t: number; goal: number; done: boolean; fast: boolean } | null = null;
   /** 裝彈時鏡頭借去炮尾；k 是借了幾多，from 是原來的位置 */
-  private peek: { k: number; pos: T.Vector3; look: T.Vector3 } | null = null;
+  private peek: { at: 'breech' | 'switch'; k: number; pos: T.Vector3; look: T.Vector3; eye: T.Vector3; spot: T.Vector3 } | null = null;
+  private breakerBox: Breaker | null = null;
+  private breakKey = '';
+  /** 電力由接觸點走到炮的路線 */
+  private route: T.Vector3[] = [];
+  /** 插電／合閘的進度，同裝彈一樣跟着推桿；過了 CONTACT 才真正有電 */
+  private toggle: { t: number; goal: number; done: boolean; tripped: boolean } | null = null;
   private alarm = new T.PointLight('#ff2a14', 0, 16, 1.2);
   private beacon!: T.Group;
   private dome = new T.MeshStandardMaterial({ color: '#c02616', roughness: 0.3, emissive: '#ff2a14', emissiveIntensity: 0.1 });
@@ -318,6 +330,14 @@ export class Stage {
       this.loader = buildLoader(build);
       if (this.loader) this.gun.add(this.loader.group);
     }
+    const plugKey = breakerKey(build);
+    if (plugKey !== this.breakKey) {
+      this.breakKey = plugKey;
+      if (this.breakerBox) dispose(this.breakerBox.group);
+      this.breakerBox = buildBreaker(build);
+      if (this.breakerBox) this.gun.add(this.breakerBox.group);
+    }
+    this.route = feedPath(build);
     if (this.cables) dispose(this.cables);
     this.cables = buildCables(build);
     this.gun.add(this.cables);
@@ -368,7 +388,7 @@ export class Stage {
       if (p <= 0) return;
       this.round = { t: 0, goal: 0, done: false, fast: false };
       this.stand(false);
-      this.lookAtBreech();
+      this.borrow('breech');
     }
     this.round.goal = 0.8 * clamp(p);
   }
@@ -376,11 +396,21 @@ export class Stage {
     this.pull(1);
     if (this.round) { this.round.goal = 1; this.round.done = true; }
   }
-  private lookAtBreech() {
-    if (this.calm || this.update || this.peek) return;
+  /** 鏡頭借去看一個動作；已經借緊就直接轉過去 */
+  private borrow(at: 'breech' | 'switch') {
+    if (this.calm || this.update) return;
+    const { eye, spot } = this.closeUp(at);
+    if (this.peek) { this.peek.at = at; return; }
     if (this.homing) this.arrive();
     this.orbit.enabled = false;
-    this.peek = { k: 0, pos: this.camera.position.clone(), look: this.orbit.target.clone() };
+    this.peek = { at, k: 0, pos: this.camera.position.clone(), look: this.orbit.target.clone(), eye, spot };
+  }
+  private closeUp(at: 'breech' | 'switch') {
+    const v = (x: number, y: number, z: number) => new T.Vector3(x, y, z), s = this.breakerBox;
+    if (at === 'breech' || !s) { const eye = v(-0.62, AXIS - 0.12, 0.3); return { eye, spot: v(-0.42, 0.42, 0.8).multiplyScalar(3.5 * this.wide(1.35)).add(eye) }; }
+    // 接通之後跟着電流向炮那邊望過去
+    const [x, y, z] = s.world(s.contacts[0]), run = this.closed ? ease(clamp(this.sinceBreaker / 0.6)) : 0, eye = v(x * SCALE + 0.15 + run * 0.7, y * SCALE - 0.12, z * SCALE + 0.1);
+    return { eye, spot: v(0.66, 0.42, 0.72).multiplyScalar((this.rank > 1 ? 2.8 : 2.3) * this.wide(1.35) + run * 0.5).add(eye) };
   }
   /** 鏡頭即刻還原 */
   private unpeek() {
@@ -388,15 +418,54 @@ export class Stage {
     this.camera.position.copy(this.peek.pos); this.orbit.target.copy(this.peek.look); this.lookNow.copy(this.peek.look);
     this.orbit.enabled = !this.update; this.peek = null;
   }
-  /** 合閘：燈由電源一路亮到炮口 */
-  breaker() { if (this.round) this.round.fast = true; this.closed = true; this.sinceBreaker = 0; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.2 + 0.08 * this.rank); }
+  /** 電閘推桿拉到哪，插頭或閘刀就去到哪；未接觸之前放手會退回 */
+  throwTo(p: number) {
+    if (!this.breakerBox || this.toggle?.done) return;
+    if (!this.toggle || this.toggle.tripped) {
+      if (p <= 0) return;
+      this.toggle = { t: this.toggle?.t ?? 0, goal: 0, done: false, tripped: false };
+      this.borrow('switch');
+    }
+    this.toggle.goal = this.breakerBox.hold * clamp(p);
+  }
+  /** 合閘：接通之後，電由電源一路走到炮口 */
+  breaker() {
+    if (this.round) this.round.fast = true;
+    this.throwTo(1);
+    if (this.toggle) { this.toggle.goal = 1; this.toggle.done = true; }
+  }
+  private throwing(real: number) {
+    const w = this.toggle, s = this.breakerBox;
+    if (!w || !s || (w.t >= 1 && w.goal >= 1)) return;
+    // 急着充電就快手做完
+    const was = w.t, rate = (w.tripped ? 9 : !w.done ? 1.8 : this.charge > 0 ? 6 : 1) / THROW_TIME[this.rank - 1];
+    w.t += clamp(w.goal - w.t, -2 * rate * real, rate * real);
+    s.pose(w.t);
+    if (was < 0.02 && w.t >= 0.02) this.onPower('throw');
+    const at = ([x, y, z]: [number, number, number]): V => ({ x: x * SCALE, y: y * SCALE, z: z * SCALE });
+    if (!this.calm && w.t > was) for (const [a, b] of s.gaps(w.t)) this.every('gap', 40, real, () => this.bolts.zap(at(a), at(b), 0.012 + 0.006 * this.rank, CYAN, 0.08, 0.5));
+    s.phases.forEach((p, i) => {
+      if (was >= p || w.t < p) return;
+      this.onPower(p === CONTACT ? 'contact' : 'phase');
+      const c = at(s.world(s.contacts[i]));
+      this.sparks(c, this.calm ? 4 : 12 + 8 * this.rank, 1, 2.6, 1, 0.8, 0.009);
+      if (!this.calm) { this.trauma = Math.max(this.trauma, 0.12 + 0.07 * this.rank); this.fx.emit({ kind: GLOW, at: c, size: [0.5 + 0.2 * this.rank, 0.1], life: 0.16, hot: [2, 4.5, 5] }); }
+    });
+    if (was < CONTACT && w.t >= CONTACT) { this.closed = true; this.sinceBreaker = 0; }
+    if (w.t <= 0 && w.goal <= 0) this.toggle = null;
+  }
   /** 跳掣：電閘彈開，彈芯仍在膛內 */
-  trip() { this.closed = false; this.charge = 0; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.4); }
+  trip() {
+    this.closed = false; this.charge = 0; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.4);
+    if (this.toggle) Object.assign(this.toggle, { goal: 0, done: false, tripped: true });
+    const s = this.breakerBox;
+    if (s) for (const c of s.contacts) { const [x, y, z] = s.world(c); this.sparks({ x: x * SCALE, y: y * SCALE, z: z * SCALE }, 14, 1, 3.4, 1, 0.9, 0.01); }
+  }
   arm() { this.armed = true; this.trauma = Math.max(this.trauma, this.calm ? 0 : 0.2); }
   private stand(on = true) { for (const id of ['projectile', 'armature'] as const) { const s = this.build && idOf(this.build, id) && this.slots.get(id)?.children[0]; if (s) s.visible = on; } }
   private unload() { this.round = null; this.loader?.pose(0); this.stand(); }
   /** 全部還原：未裝彈、斷電 */
-  reset() { this.unload(); this.closed = this.armed = false; this.charge = 0; this.alarm.intensity = 0; }
+  reset() { this.unload(); this.toggle = null; this.breakerBox?.pose(0); this.closed = this.armed = false; this.charge = 0; this.alarm.intensity = 0; }
 
   private ceremony(real: number) {
     const r = this.round, l = this.loader;
@@ -413,17 +482,28 @@ export class Stage {
         if (!this.calm) this.fx.burst(12, () => ({ kind: PUFF, at: { x: rand(-0.4, -0.2), y: AXIS + spread(0.2), z: 0.2 }, v: [spread(0.6), rand(-0.2, 0.6), rand(0.4, 1.4)], size: [0.04, rand(0.12, 0.3)], life: rand(0.4, 0.9), tint: STEAM, alpha: 0.35, drag: 2.5 }));
       } else if (r.t <= 0 && !r.goal) this.unload(); // 推桿放回原位
     }
+    this.throwing(real);
     const was = this.sinceBreaker, at = this.build && layout(this.build);
     this.sinceBreaker += real;
-    if (this.closed && at && !this.calm) {
-      const p = at.power[0], c = at.cap[Math.floor(at.cap.length / 2)] ?? [-1.6, 0], hop = (t: number, a: V, b: V) => { if (was <= t && this.sinceBreaker > t) for (let i = 0; i < 2 + this.rank; i++) this.bolts.zap(a, b, 0.02 + 0.008 * this.rank, CYAN, 0.2, 0.14); };
-      hop(0.02, { x: p[0], y: 0.45, z: p[1] + 0.3 }, { x: c[0], y: 0.5, z: c[1] + 0.3 });
-      hop(0.2, { x: c[0], y: 0.5, z: c[1] + 0.3 }, { x: 0, y: AXIS, z: 0.2 });
-      hop(0.38, { x: 0, y: AXIS, z: 0.15 }, { x: at.muzzle, y: AXIS, z: 0.15 });
-      if (was <= 0.02 && this.sinceBreaker > 0.02) this.sparks({ x: p[0], y: 0.5, z: p[1] + 0.4 }, 16 + 14 * this.rank, 1, 5, 1, 0.9, 0.012);
+    if (this.closed && at && !this.calm && was < 1.2) {
+      const now = this.sinceBreaker, hop = (t: number, run: () => void) => { if (was <= t && now > t) run(); };
+      // 光點沿電纜走，去到電容逐組亮起，最後由炮尾通到炮口
+      const n = this.route.length;
+      for (let i = Math.floor(clamp(was / 0.42) * n); i < Math.floor(clamp(now / 0.42) * n); i++) this.fx.emit({ kind: GLOW, at: this.route[i], size: [0.11 + 0.05 * this.rank, 0.03], life: 0.26, hot: this.rank > 1 ? [0.8, 2.3, 2.7] : [0.4, 1.1, 1.3] });
+      const deck = !!idOf(this.build!, 'frame'), caps = at.cap.filter((c) => c[2]);
+      caps.forEach((c, i) => hop(0.42 + (0.3 * i) / caps.length, () => {
+        const p = { x: c[0], y: deck ? 0.42 : 0.55, z: deck ? 0.66 : c[1] + 0.2 };
+        this.fx.emit({ kind: GLOW, at: p, size: [0.5, 0.1], life: 0.25, hot: [0.7, 2.2, 2.6] });
+        this.bolts.zap({ ...p, x: p.x - 0.18, y: p.y + spread(0.15) }, { ...p, x: p.x + 0.18, y: p.y + spread(0.15) }, 0.016, CYAN, 0.16, 0.3);
+      }));
+      hop(0.74, () => { for (let i = 0; i < 2 + this.rank; i++) this.bolts.zap({ x: caps[0]?.[0] ?? -0.6, y: 0.6, z: 0.3 }, { x: 0, y: AXIS, z: 0.2 }, 0.02 + 0.008 * this.rank, CYAN, 0.2, 0.14); });
+      hop(0.84, () => { for (let i = 0; i < 2 + this.rank; i++) this.bolts.zap({ x: 0, y: AXIS, z: 0.15 }, { x: at.muzzle, y: AXIS, z: 0.15 }, 0.02 + 0.008 * this.rank, CYAN, 0.2, 0.14); });
     }
-    const flick = this.sinceBreaker < 0.75 && !this.calm ? (Math.random() < 0.55 ? 0.15 : 1) : 1;
-    this.lit += ((this.closed ? 1 : 0) - this.lit) * (1 - Math.exp(-real * 9));
+    // 引擎著車一刻，成部機震一震
+    const rig = this.slots.get('power');
+    if (rig) rig.position.y = this.closed && !this.calm && this.rank > 1 && this.sinceBreaker < 0.9 ? Math.abs(Math.sin(this.clock * 70)) * 0.035 * (1 - this.sinceBreaker / 0.9) : 0;
+    const flick = this.sinceBreaker < 1.05 && !this.calm ? (Math.random() < 0.55 ? 0.15 : 1) : 1;
+    this.lit += ((this.closed && this.sinceBreaker > 0.4 ? 1 : 0) - this.lit) * (1 - Math.exp(-real * 9));
     this.lamp = this.lit * flick;
     // 警號燈
     const spin = this.calm ? 0.6 : Math.max(0, Math.sin(this.clock * 9)) ** 2, on = this.armed && this.rank > 1 && !this.update;
@@ -476,7 +556,7 @@ export class Stage {
   /** 合閘後發電機開動：柴油機黑煙、燃氣機白汽、燃氣輪機熱浪；充電時更猛 */
   private fumes(dt: number) {
     if (this.calm || this.lit < 0.3 || this.update) return;
-    const push = this.lit * (1 + 1.6 * Math.max(0, this.charge));
+    const push = this.lit * (1 + 1.6 * Math.max(0, this.charge) + (this.sinceBreaker < 1.1 ? 3 : 0));
     this.vents.forEach((o, i) => {
       const p = o.getWorldPosition(new T.Vector3()), kind = o.userData.fume as Fume, at = { x: p.x, y: p.y, z: p.z };
       const [rate, tint, alpha, up, size] = ({ smoke: [11, SMOKE, 0.5, 1.5, 0.42], steam: [6, STEAM, 0.3, 0.9, 0.26], heat: [16, STEAM, 0.16, 3.6, 0.6] } as const)[kind];
@@ -529,6 +609,7 @@ export class Stage {
   /** 播放一炮；動畫跑完後呼叫 hooks.end，鏡頭會停在目標前，直到 home() */
   play(shot: Shot, hooks: ShotHooks) {
     this.unpeek();
+    this.breakerBox?.pose(1);
     this.resetTarget();
     this.unload();
     this.stand(false);
@@ -870,11 +951,12 @@ export class Stage {
       this.camera.lookAt(this.lookNow);
       if (this.homing && this.camera.position.distanceTo(this.want) < 0.06) this.arrive();
     } else if (this.peek) {
-      // 走得比裝彈稍早，鎖上之前已經開始轉回來
-      const c = this.peek, on = !!this.round && this.round.t < 0.9, d = 3.5 * this.wide(1.35), k = ease(c.k = clamp(c.k + (on ? 2.2 : -2.2) * real));
-      const eye = new T.Vector3(-0.62, AXIS - 0.12, 0.3), spot = eye.clone().add(new T.Vector3(-0.42, 0.42, 0.8).multiplyScalar(d));
-      this.camera.position.lerpVectors(c.pos, spot, k);
-      this.lookNow.lerpVectors(c.look, eye, k);
+      // 走得比動作稍早，完成之前已經開始轉回來；一開始充電就即刻返回
+      const c = this.peek, w = this.toggle, busy = !!w && !w.tripped && w.goal > 0 && (w.t < 1 || this.sinceBreaker < 0.75) && this.charge < 0.02;
+      const on = c.at === 'switch' ? busy : !!this.round && this.round.t < 0.9, k = ease(c.k = clamp(c.k + (on ? 2.4 : -2.2) * real));
+      if (on) { const to = this.closeUp(c.at), f = 1 - Math.exp(-real * 7); c.eye.lerp(to.eye, f); c.spot.lerp(to.spot, f); }
+      this.camera.position.lerpVectors(c.pos, c.spot, k);
+      this.lookNow.lerpVectors(c.look, c.eye, k);
       this.camera.lookAt(this.lookNow);
       if (!on && c.k === 0) this.unpeek();
     } else this.orbit.update();

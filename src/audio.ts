@@ -132,11 +132,19 @@ export function load(cue: 'open' | 'set' | 'ram' | 'shut' | 'lock', tier: number
     noise(0.04, 0.55, 5000, 1500, { delay: 0.12 }); tone(190, 120, 0.1, 0.45, 'triangle', 0.12);
   }
 }
-/** 合閘：一下重擊，之後變壓器嗡嗡聲 */
-export function breaker(rank: number) {
+/** 插電／合閘：推動、逐相接通、最後一下重擊，之後變壓器嗡嗡聲 */
+export function breaker(cue: 'throw' | 'phase' | 'contact', rank: number) {
+  if (cue === 'throw') {
+    noise(0.28, 0.16, 500, 1500, { type: 'bandpass', q: 1.5, attack: 0.1, wet: 0.1 });
+    if (rank === 2) tone(210, 330, 0.3, 0.07, 'sawtooth');
+    if (rank > 2) for (let i = 0; i < 8; i++) { noise(0.025, 0.25, 4500, 1500, { delay: i * 0.075 }); tone(300 + i * 14, 240, 0.04, 0.12, 'square', i * 0.075); }
+    return;
+  }
+  if (cue === 'phase') { noise(0.05, 0.7, 5000, 900, { wet: 0.4 }); tone(150, 60, 0.16, 0.7, 'triangle', 0, 0.3); noise(0.12, 0.25, 9000, 4000, { type: 'highpass', delay: 0.01 }); return; }
   noise(0.06, 0.9, 5000, 700, { wet: 0.4 }); tone(95 - 15 * rank, 30, 0.3 + 0.15 * rank, 1, 'sine', 0, 0.35);
   noise(0.3, 0.35, 9000, 3000, { type: 'highpass', delay: 0.03 });
-  for (let i = 0; i < 2 * rank; i++) { const d = 0.16 + i * 0.13; noise(0.04, 0.4, 3000, 700, { delay: d, wet: 0.3 }); tone(240, 130, 0.07, 0.3, 'triangle', d); }
+  // 電容逐組接通
+  for (let i = 0; i < 2 * rank; i++) { const d = 0.42 + (i * 0.3) / (2 * rank); noise(0.04, 0.4, 3000, 700, { delay: d, wet: 0.3 }); tone(240, 130, 0.07, 0.3, 'triangle', d); }
   charge(0);
 }
 /** 解鎖：警號兩聲，然後突然靜下來 */

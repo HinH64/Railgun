@@ -148,7 +148,9 @@ export class Loader {
 
     // 手、托臂或機械臂：放低彈芯之後退回車上
     const back = part(t, CUES.set, 0.66), grip = new T.Vector3(mix(at.x, this.rest.x, back), at.y + Math.sin(back * Math.PI) * 0.25 + (this.rest.y + 0.3 - at.y) * back - (tier === 2 ? 0.12 * part(t, 0.44, 0.5) * (1 - back) : 0), mix(at.z, this.rest.z, back));
-    if (idle) grip.set(this.rest.x, this.rest.y + 0.3, this.rest.z);
+    // 不用時收埋在外側，不擋住電閘
+    const [ax, az] = RACK.arm, park = tier > 2 ? new T.Vector3(ax - 1.1, job.ground + 0.75, az + 0.5) : new T.Vector3(ax - 0.2, job.ground + 0.42, az + 0.05);
+    grip.lerp(park, idle ? 1 : Math.max(1 - part(t, 0, 0.09), part(t, 0.68, 0.98)));
     for (const l of this.links) l.run(grip);
     this.hands.forEach((h, i) => {
       const first = i === 0, away = part(t, 0.86, 0.95), take = part(t, CUES.set, 0.55), side = first ? 1 : -1;
@@ -169,7 +171,7 @@ function reach(o: T.Object3D, a: T.Vector3, b: T.Vector3) {
   o.quaternion.setFromUnitVectors(new T.Vector3(1, 0, 0), d.divideScalar(l || 1));
 }
 /** 工作手套和一截衫袖，掌心向上 */
-function hand(s: number) {
+export function hand(s: number) {
   const arm = cyl(0.062, 0.62, M.teal, [0, -0.13, 0.46], 'z', 0.078, 10); arm.rotation.x += 0.32;
   const cuff = cyl(0.075, 0.1, M.red, [0, -0.045, 0.16], 'z', 0.075, 10); cuff.rotation.x += 0.32;
   const thumb = box([0.05, 0.11, 0.045], M.cream, [s * 0.09, 0.04, 0.03]); thumb.rotation.z = -s * 0.35;

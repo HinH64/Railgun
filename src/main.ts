@@ -67,6 +67,7 @@ try {
   throw e;
 }
 stage.onShell = audio.shell;
+stage.onPower = (cue) => audio.breaker(cue, stage.rank);
 stage.onLoad = (cue) => audio.load(cue, tierOf(state.build, 'rail'));
 stage.onPick = (s) => { if (!busy) { slot = s; render(); openShop(true); } };
 
@@ -476,7 +477,7 @@ function resetRitual() {
 const ready = () => !busy && !document.querySelector('dialog[open]') && !$('ritual').classList.contains('off') && $('ritual').offsetParent !== null;
 
 function doLoad() { if (!ready() || step !== STEP.load) return; stage.load(); advance(STEP.power); }
-function doPower() { if (!ready() || step !== STEP.power) return; stage.breaker(); audio.breaker(stage.rank); advance(STEP.charge); }
+function doPower() { if (!ready() || step !== STEP.power) return; stage.breaker(); advance(STEP.charge); }
 function doCover() { if (!ready() || step !== STEP.cover) return; stage.arm(); audio.arm(stage.rank); advance(STEP.fire); }
 function doFire() {
   if (!ready() || step !== STEP.fire) return;
@@ -655,7 +656,7 @@ function lever(b: HTMLButtonElement, axis: 'x' | 'y', sign: 1 | -1, travel: numb
   b.addEventListener('click', (e) => { if (e.detail === 0 && want()) run(); });
 }
 lever(loadBtn, 'x', 1, 60, () => ready() && step === STEP.load, doLoad, (p) => stage.pull(p));
-lever(powerBtn, 'y', 1, 44, () => ready() && step === STEP.power, doPower);
+lever(powerBtn, 'y', 1, 44, () => ready() && step === STEP.power, doPower, (p) => stage.throwTo(p));
 lever(fireBtn, 'y', -1, 40, () => ready() && step === STEP.cover, doCover);
 fireBtn.addEventListener('pointerdown', (e) => { if (e.button === 0 && step === STEP.fire) doFire(); });
 fireBtn.addEventListener('click', (e) => { if (e.detail === 0 && step === STEP.fire) doFire(); });
