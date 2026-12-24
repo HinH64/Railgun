@@ -11,6 +11,7 @@ import { CUES, type Loader } from './loader';
 import { CONTACT, type Breaker } from './breaker';
 import { GUARD, LOCK_CUES, type Locks } from './locks';
 import { FULL, type Meter } from './meter';
+import { SOUND } from '../sim/physics';
 import { applyLivery, fillBoards } from './paint';
 import { moveShell, type Shell } from './shell';
 import { stock, type Livery } from '../sim/livery';
@@ -737,7 +738,7 @@ export class Stage {
     this.slug = slug;
     this.scene.add(slug);
     const muzzle = railLength(shot.build), P = 0.22 + 0.78 * clamp(Math.log10(gun.kinetic + 1) / 6.2);
-    const mach = gun.velocity / 343, id = target.id, soft = isSoft(target.layers[0].material);
+    const mach = gun.velocity / SOUND, id = target.id, soft = isSoft(target.layers[0].material);
     const heat = soft && id !== 'wood' ? 0 : clamp(0.28 + hit.impactVelocity / 1500), bore = Math.max(0.1, shape.r * scale * 1.45);
     let phase: 'trigger' | 'rail' | 'exit' | 'pass' | 'flight' | 'near' | 'impact' | 'bounce' | 'after' = 'trigger', t = 0, layer = -1, ended = false, struck = false;
     const from = new T.Vector3(), v = new T.Vector3();
@@ -866,7 +867,7 @@ export class Stage {
         const by = Math.exp(-(((slug.position.x - PASS_X - 1) / 3.2) ** 2));
         this.trauma = Math.max(this.trauma, this.calm ? 0 : (0.25 + 0.75 * P) * by);
         this.punch = 9 * by;
-        if (was < PASS_X && slug.position.x >= PASS_X && !this.calm) { this.post.shock({ x: PASS_X, y: AXIS, z: 0 }, 2.5 + 3 * P, 0.03 + 0.05 * P, 0.5); this.domes.pop({ x: PASS_X, y: AXIS, z: 0 }, 1 + 2.4 * P, 0.4, 0.9); }
+        if (was < PASS_X && slug.position.x >= PASS_X && !this.calm && mach > 1) { this.post.shock({ x: PASS_X, y: AXIS, z: 0 }, 2.5 + 3 * P, 0.03 + 0.05 * P, 0.5); this.domes.pop({ x: PASS_X, y: AXIS, z: 0 }, 1 + 2.4 * P, 0.4, 0.9); }
         this.furrow(was, slug.position.x, P);
         if (k === 1) follow();
       } else if (phase === 'flight') {
@@ -1041,7 +1042,7 @@ export class Stage {
       }
       if (!v.equals(slug.position)) v.copy(slug.position);
       // 超音速才有激波錐，馬赫數越高越窄
-      this.cone.visible = mach > 1.05 && slug.visible && (phase === 'exit' || phase === 'pass' || phase === 'flight' || phase === 'near');
+      this.cone.visible = mach > 1 && slug.visible && (phase === 'exit' || phase === 'pass' || phase === 'flight' || phase === 'near');
       if (this.cone.visible) {
         const open = Math.min(0.9, 1 / Math.sqrt(mach * mach - 1)), chase = phase === 'flight', l = chase ? 1.1 + P : 1.8 + 2.6 * P;
         this.cone.position.set(v.x + size + 0.12, AXIS, 0);

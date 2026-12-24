@@ -2,7 +2,7 @@ import * as audio from './audio';
 import { Stage } from './render/stage';
 import { addBlock, addOne, askOf, asksOf, bailout, buy, knownOf, load, marksOf, newGame, planBuy, removeOne, repair, repairCost, resale, sell, setSlug, shoot, targetOf, unitResale, type GameState, type Shot } from './sim/game';
 import { PART, PARTS, SLOT, SLOTS, baysTotal, baysUsed, countOf, countable, idOf, mixable, priceOf, qtyOf, statsOf, tierOf, unitsOf, weightOf, type Part, type Slot } from './sim/parts';
-import { bankOf, bottleneck, chargeRate, fireGun, impactSpeed, shapeTip, supplyOf, unitFault, type GunResult } from './sim/physics';
+import { SOUND, bankOf, bottleneck, chargeRate, fireGun, impactSpeed, shapeTip, supplyOf, unitFault, type GunResult } from './sim/physics';
 import { HEADLINE, STATS, kg, si, sig, type StatInfo } from './sim/statinfo';
 import { targetFor, type Ask } from './sim/requests';
 import { FULL_DATA, estimate, forecast, type Estimate } from './sim/estimate';
@@ -407,7 +407,7 @@ function openSummary() {
     const r = reach(gun), wish = askOf(state).wish, f = wish && forecast(wish, r.e);
     const worn = priceOf(b, 'rail') * 0.4 * gun.wear, risk = unitsOf(b, 'cap').reduce((a, u) => a + u.part.price * 0.3 * unitFault(u.stats.fault, 1) * u.n, 0);
     bodyNodes.push(el('h3', {}, '性能'), el('table', {}, el('tbody', {},
-      line('初速', `${sig(gun.velocity)} m/s`), line(`到靶速度（${t.distance} m）`, `${sig(impactSpeed(b, gun, t))} m/s`),
+      line('初速', `${sig(gun.velocity)} m/s（${sig(gun.velocity / SOUND)} 倍音速）`), line(`到靶速度（${t.distance} m）`, `${sig(impactSpeed(b, gun, t))} m/s`),
       line(r.name, `${r.value} ${r.unit}`, `目標：${label(t)}。試射資料 ${knownOf(state)} / ${FULL_DATA}，射多幾炮就更準；電源越穩、炮架越準，範圍越窄`, r.e.verdict === 'sure' ? 'up' : r.e.verdict === 'short' ? 'down' : ''),
       ...(wish && f ? [line(`加料：${demand(wish)}`, r.e.verdict === 'short' ? '要先射得穿' : `估計 ${span(f.lo, f.hi, RULES[wish.kind].unit)}`, RULES[wish.kind].tip, f.verdict === 'sure' ? 'up' : f.verdict === 'short' ? 'down' : '')] : []), line('炮口動能', si(gun.kinetic, 'J')),
       line('每炮充電', si(gun.energy, 'J')), line('效率', `${(gun.efficiency * 100).toFixed(1)}%`, '電能變成動能的比例'),
@@ -490,7 +490,7 @@ function doFire() {
 /** 爆聲要一兩秒先計得好，所以合閘時按滿電預先計，放手時再按實際電量補 */
 function tune(charge: number) {
   const g = fireGun(state.build, { charge, health: state.health, heat: state.heat }), t = targetOf(state);
-  if (g) audio.prepare(loudness(g.kinetic), t.layers.map((l) => l.material), !!t.shield);
+  if (g) audio.prepare(loudness(g.kinetic), g.velocity > SOUND, t.layers.map((l) => l.material), !!t.shield);
 }
 const loudness = (kinetic: number) => clamp01(Math.log10(kinetic + 1) / 6.2);
 
@@ -563,15 +563,15 @@ function launch(next: GameState, shot: Shot) {
   fold('job', 'asks', false);
   $('shop').inert = true;
   $<HTMLButtonElement>('reset').disabled = true;
-  const power = loudness(shot.gun.kinetic);
+  const power = loudness(shot.gun.kinetic), sonic = shot.gun.velocity > SOUND;
   const bounced = shot.hit.shieldRatio !== null && shot.hit.shieldRatio < 1;
   const [big, small] = [$('depth').querySelector('b')!, $('depth').querySelector('span')!];
   stage.play(shot, {
     trigger: () => audio.trigger(stage.rank),
     rail: () => audio.rail(power),
-    launch: () => audio.fire(power),
-    pass: () => audio.pass(power),
-    chase: () => audio.chase(power),
+    launch: () => audio.fire(power, sonic),
+    pass: () => audio.pass(power, sonic),
+    chase: () => audio.chase(power, sonic),
     slow: () => audio.slow(),
     impact: () => {
       audio.impact(bounced ? 'shield' : shot.target.layers[0].material, power);
@@ -593,13 +593,14 @@ function finish(shot: Shot) {
   const { hit, gun, pay, target, fee, fault, blown, net, fresh, ask, wish, learned } = shot;
   const box = $('result');
   const bounced = hit.shieldRatio !== null && hit.shieldRatio < 1, through = piecesThrough(target, hit.depth);
+  const mach = gun.velocity / SOUND, speed = `初速 ${sig(gun.velocity)} m/s${mach > 1 ? `（${sig(mach)} 倍音速，有音爆）` : mach > 0.7 ? `（再快 ${Math.ceil(SOUND - gun.velocity)} m/s 就有音爆）` : ''}`;
   $('depth').hidden = true;
   box.querySelector('h2')!.textContent = bounced ? '叮！完全彈開' : hit.cleared ? (target.n > 1 ? `一炮穿 ${target.n} ${target.unit}！` : '射穿了！')
     : target.n > 1 ? `射穿 ${through} / ${target.n} ${target.unit}` : `打入 ${mm(hit.depth)} mm`;
   box.querySelector('.why')!.textContent = bounced
     ? `衝擊強度只有${target.name}障壁的 ${(hit.shieldRatio! * 100).toPrecision(2)}%。`
-    : hit.cleared ? `初速 ${sig(gun.velocity)} m/s，穿出後仍有 ${sig(hit.exitVelocity)} m/s。`
-      : `初速 ${sig(gun.velocity)} m/s，還差 ${mm(hit.total - hit.depth)} mm 才全部射穿。`;
+    : hit.cleared ? `${speed}，穿出後仍有 ${sig(hit.exitVelocity)} m/s。`
+      : `${speed}，還差 ${mm(hit.total - hit.depth)} mm 才全部射穿。`;
   if (!hit.cleared && !bounced) box.querySelector('.why')!.textContent += (state.health > 0.25 && shapeTip(shot.build, target, { charge: shot.charge, health: state.health })) || bottleneck(shot.build, gun, state.health);
   if (fault) box.querySelector('.why')!.textContent += '有一組「' + blown + '」爆了，今炮少了電。';
   if (wish && hit.cleared && !wish.ok) {

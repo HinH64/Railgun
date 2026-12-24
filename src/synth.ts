@@ -85,14 +85,66 @@ function finish(out: Stereo, body: number): Stereo {
   return out;
 }
 
-/** 發炮：電弧撕裂 → 爆震波 → 火球 → 炮管共鳴 → 山谷回聲。p 是 0..1 的威力 */
-export function gun(p: number): Stereo {
+/** 音爆的 N 形波：彈尖一下、彈尾一下，中間壓力直線下跌，所以聽到「啪啪」兩個尖 */
+function crack(out: Stereo, from: number, width: number, level: number, pan = 0) {
+  const edge = 0.00012 + width * 0.04, tail = width * 0.25;
+  layer(out, from, width + tail * 6, (t) => level * (t < edge ? t / edge : t < width ? 1 - (2 * (t - edge)) / (width - edge) : -Math.exp(-(t - width) / tail)), pan);
+}
+/** 近距離的音爆：前後兩個壓力尖各有一下極短的「啪」，手機喇叭都聽得清 */
+function boomAt(out: Stereo, from: number, width: number, level: number, pan = 0) {
+  crack(out, from, width, level, pan);
+  for (const [at, k] of [[0, 1.5], [width, -1.1]]) crack(out, from + at, 0.00034, level * k, pan);
+  wide(out, 61, from, 0.05, (r) => { const f = filter(); return (t) => f(r() * 2 - 1, 1500).high * level * 0.62 * Math.exp(-t / 0.0075); });
+}
+/** 撕裂長空：彈丸沿路不停拋出衝擊波，越遠的越遲到、越闊越悶，連成一條滾動的雷 */
+function tear(out: Stereo, seed: number, from: number, seconds: number, p: number, level: number) {
+  const rnd = random(seed);
+  for (let t = 0; t < seconds; t += -Math.log(1 - rnd()) / (25 + 240 * Math.exp((-t / seconds) * 4))) {
+    const far = t / seconds, roll = 0.55 + 0.45 * Math.sin(t * 9 + 2 * Math.sin(t * 3.7));
+    crack(out, from + t, (0.0003 + 0.0006 * p) * (1 + 11 * far) * mix(0.6, 1.5, rnd()), level * (0.3 + 0.7 * rnd()) * roll * Math.exp(-4.2 * far), rnd() * 1.8 - 0.9);
+  }
+}
+
+/**
+ * 發炮。磁軌炮沒有火藥，炮聲來自兩樣東西：炮口電弧，和彈丸突破音速的衝擊波。
+ * sonic 1 = 初速過了音速：先一下音爆，再一路撕裂到遠處；0 = 未過音速，只有電弧「啪」和炮身一震。
+ */
+export function gun(sonic: number, p: number): Stereo {
+  const out = blank(sonic ? 2 + 2.6 * p : 1.1 + p), end = out[0].length / RATE;
+  // 電弧：電流突然切斷，又乾又脆
+  wide(out, 3, 0, 0.12, (r) => { const f = filter(); return (t) => f(r() * 2 - 1, 2400).high * (sonic ? 1.6 : 2.6) * Math.exp(-t / 0.012); });
+  { let a = 0, b = 0; const r = random(8); layer(out, 0, 0.22, (t) => { a += TAU * (140 + 2900 * Math.exp(-t / 0.035)) / RATE; b += TAU * 173 / RATE; return Math.sin(a + 5 * Math.sin(b)) * (0.5 + r()) * (sonic ? 0.3 : 0.55) * Math.exp(-t / 0.045); }, -0.2); }
+  // 炮身後座
+  ring(out, 0.002, plate(mix(330, 128, p), sonic ? 0.13 : 0.24, 0.35 + 0.5 * p, 9, 4));
+  layer(out, 0, 1.2, ((f) => (t: number) => f(t) * (sonic ? 0.6 : 0.8))(drop(220 - 50 * p, 74 - 24 * p, 0.03 + 0.02 * p, 0.07 + 0.15 * p, 3.2)));
+  if (!sonic) {
+    layer(out, 0, 0.02, (t) => 3.4 * shock(0.0011 + 0.002 * p)(t));
+    crackle(out, 21, 0.01, 0.25 + 0.4 * p, 300, 0.9, 0.09);
+    canyon(out, 0.4 + 0.2 * p, ECHO.slice(0, 3));
+    return finish(out, 0.55);
+  }
+  // 音爆：直達的一下，加地面反射；大彈丸的 N 形波更闊，聽落更沉
+  const w = 0.0016 + 0.0062 * p;
+  boomAt(out, 0, w, 6, -0.15); crack(out, 0.0045 + 0.004 * p, w * 0.7, -3, 0.35);
+  // 膛口氣浪：緊貼在音爆後面，比火藥炮短得多
+  wide(out, 11, 0.004, 1.2, (r) => { const f = filter(0.8); return (t) => Math.tanh(f(r() * 2 - 1, 260 + 6500 * Math.exp(-t / 0.055)).low * (3 + 2 * p)) * (0.7 + 0.4 * p) * Math.exp(-t / (0.05 + 0.07 * p)) * Math.min(1, t / 0.001); });
+  tear(out, 21, 0.02, end - 0.3, p, 2.2 + 0.7 * p);
+  // 山壁彈回來的第二下音爆：「啪——嘭」
+  for (const [at, k, pan] of [[0.13, 0.62, 0.6], [0.31, 0.4, -0.7], [0.62, 0.24, 0.5]]) crack(out, at + 0.07 * p, w * (1.6 + at * 4), 7 * k * (0.5 + 0.5 * p), pan);
+  canyon(out, 0.4 + 0.12 * p, ECHO);
+  // 遠處滾動的悶雷
+  wide(out, 51, 0.25, end - 0.25, (r) => { const f = filter(0.9), m = filter(); return (t) => f(r() * 2 - 1, 240 - 30 * t).low * 1.1 * p * (0.6 + 6 * Math.abs(m(r() * 2 - 1, 4).low)) * (1 - Math.exp(-t / 0.2)) * Math.exp(-t / 0.95); });
+  return finish(out, 0.62);
+}
+
+/** 爆炸：爆震波 → 火球翻滾 → 山谷回聲。目標整件爆開時用 */
+function blast(p: number): Stereo {
   const out = blank(1.7 + 2.7 * p), end = out[0].length / RATE;
   // 爆震波，之後幾毫秒是地面反射
   layer(out, 0, 0.03, (t) => 5.2 * shock(0.0016 + 0.0036 * p)(t));
   layer(out, 0.005 + 0.004 * p, 0.03, (t) => -2.4 * shock(0.0022 + 0.005 * p)(t), 0.3);
   wide(out, 3, 0, 0.09, (r) => { const f = filter(); return (t) => f(r() * 2 - 1, 3200).high * 3 * Math.exp(-t / 0.013); });
-  // 電弧：磁軌炮特有的一下撕裂聲
+  // 尖銳的一下撕裂聲
   { let a = 0, b = 0; const r = random(8); layer(out, 0, 0.22, (t) => { a += TAU * (140 + 2900 * Math.exp(-t / 0.035)) / RATE; b += TAU * 173 / RATE; return Math.sin(a + 5 * Math.sin(b)) * (0.5 + r()) * 0.42 * Math.exp(-t / 0.055); }, -0.2); }
   // 火球：由光亮急速變暗的過載雜訊
   wide(out, 11, 0, end, (r) => { const f = filter(0.8), slow = 0.16 + 0.4 * p; return (t) => Math.tanh(f(r() * 2 - 1, 170 + 6500 * Math.exp(-t / 0.05) + (900 + 1500 * p) * Math.exp(-t / 0.34)).low * (3 + 3 * p)) * (1.5 * Math.exp(-t / 0.06) + (0.4 + 0.42 * p) * Math.exp(-t / slow)) * Math.min(1, t / 0.001); });
@@ -102,8 +154,6 @@ export function gun(p: number): Stereo {
   crackle(out, 21, 0.012, 0.35 + 1.3 * p, 520 + 700 * p, 1.3 + 1.1 * p, 0.12 + 0.3 * p);
   // 火球翻滾
   if (p > 0.25) wide(out, 41, 0.06, end - 0.06, (r) => { const f = filter(1.1), m = filter(); return (t) => { const wob = 1 + 5 * m(r() * 2 - 1, 11).low; return f(r() * 2 - 1, 190 + 700 * Math.exp(-t / 0.5)).low * 3 * p * wob * (1 - Math.exp(-t / 0.09)) * Math.exp(-t / (0.3 + 0.5 * p)); }; });
-  // 炮管
-  ring(out, 0.002, plate(mix(330, 128, p), 0.17, 0.5 + 0.5 * p, 9, 4));
   canyon(out, 0.46 + 0.36 * p, ECHO);
   // 遠處滾動的悶雷
   wide(out, 51, 0.3, end - 0.3, (r) => { const f = filter(0.9), m = filter(); return (t) => f(r() * 2 - 1, 230 - 30 * t).low * 1.7 * p * (0.6 + 6 * Math.abs(m(r() * 2 - 1, 4).low)) * (1 - Math.exp(-t / 0.25)) * Math.exp(-t / 0.95); });
@@ -120,15 +170,21 @@ export function bore(p: number, seconds = 0.5): Stereo {
   return finish(out, 0.24);
 }
 
-/** 掠過：遠遠嘶聲逼近，音爆「啪嘭」一下，再拖低離開 */
-export function pass(p: number): Stereo {
-  const at = 0.2, out = blank(1.3), near = (t: number) => 1 / (1 + ((t - at) / (t < at ? 0.045 : 0.13)) ** 2);
-  wide(out, 14, 0, 1.3, (r) => { const f = filter(1.5), g = filter(); return (t) => { const rough = 0.55 + 0.45 * Math.sign(Math.sin(TAU * (t < at ? 128 : 84) * t)) * g(r() * 2 - 1, 900).low; return Math.tanh(f(r() * 2 - 1, t < at ? 3600 : 480 + 2600 * Math.exp(-(t - at) / 0.09)).band * 4) * near(t) * (0.6 + rough); }; });
-  for (const [d, k] of [[0, 1], [0.011 + 0.012 * p, 0.8]]) layer(out, at + d, 0.05, (t) => 2.6 * k * (0.3 + 0.7 * p) * shock(0.0028)(t), d ? 0.4 : -0.4);
-  layer(out, at, 0.6, ((f) => (t: number) => f(t) * 1.3 * p)(drop(150, 46, 0.04, 0.13, 2.6)));
-  crackle(out, 15, at, 0.8, 420, 0.8 * p, 0.2);
-  canyon(out, 0.35, [[0.21, 0.5, 1600], [0.44, 0.35, 900], [0.7, 0.2, 600]]);
-  return finish(out, 0.3);
+/** 掠過。過了音速：聲音追不上彈丸，所以之前完全無聲，先見到它飛過，音爆才突然打落來。未過音速：由遠至近「呼」一聲 */
+export function pass(sonic: number, p: number): Stereo {
+  const at = 0.2, out = blank(sonic ? 1.6 : 1), near = (t: number) => 1 / (1 + ((t - at) / (t < at ? 0.06 : 0.14)) ** 2);
+  if (!sonic) {
+    wide(out, 14, 0, 1, (r) => { const f = filter(1.6), g = filter(1.1); return (t) => { const n = r() * 2 - 1, v = Math.tanh((at - t) / 0.05); return (f(n, 1100 + 700 * v).band * 1.5 + g(n, 260 + 80 * v).low * 2) * near(t) * (0.85 + 0.15 * Math.sin(TAU * 31 * t)); }; });
+    return finish(out, 0.2);
+  }
+  const w = 0.0014 + 0.005 * p, hit = at + 0.025;
+  boomAt(out, hit, w, 6, -0.3); crack(out, hit + 0.006, w * 0.7, -3, 0.4);
+  layer(out, hit, 0.7, ((f) => (t: number) => f(t) * (0.3 + 0.5 * p))(drop(160, 48, 0.04, 0.05 + 0.1 * p, 2.6)));
+  // 尾流：空氣合攏的嘶聲，一路拖低離開
+  wide(out, 14, hit, 1.2, (r) => { const f = filter(1.5); return (t) => Math.tanh(f(r() * 2 - 1, 420 + 3600 * Math.exp(-t / 0.08)).band * 4) * 0.8 * Math.exp(-t / 0.13); });
+  tear(out, 15, hit + 0.01, 1, p, 1.8 + 1.4 * p);
+  canyon(out, 0.4, [[0.21, 0.5, 1600], [0.44, 0.35, 900], [0.7, 0.2, 600]]);
+  return finish(out, 0.4);
 }
 /** 追尾鏡頭：耳邊的風切和低吼，越來越急 */
 export function chase(p: number, seconds = 0.6): Stereo {
@@ -191,7 +247,7 @@ export function blow(material: string, p: number): Stereo {
     canyon(out, 0.35, [[0.22, 0.4, 1800], [0.5, 0.25, 1000]]);
     return finish(out, 0.32);
   }
-  const out = blank(2.2 + 2 * p), g = gun(0.35 + 0.6 * p);
+  const out = blank(2.2 + 2 * p), g = blast(0.35 + 0.6 * p);
   for (const c of [0, 1]) for (let i = 0; i < Math.min(out[c].length, g[c].length); i++) out[c][i] += g[c][i] * 0.9;
   const stone = material === 'concrete' || material === 'ceramic';
   if (!stone) ring(out, 0.01, plate(material === 'rha' ? 82 : 150, 0.14, 1.3, 17, 5));

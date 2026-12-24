@@ -20,6 +20,8 @@ export interface GunResult {
   effectiveLength: number; // 斷裂後剩下的有效長度
 }
 
+/** 音速 m/s：過了就有音爆 */
+export const SOUND = 343;
 export interface FireOptions { charge?: number; health?: number; heat?: number; energyFactor?: number }
 
 const over = (x: number, cap = 4) => Math.min(cap, Math.max(0, x - 1));

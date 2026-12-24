@@ -99,9 +99,9 @@ function boom(gain: number, fn: Voice, ...args: Args) {
 /** 鏡頭離開了：之前的巨響退到遠處 */
 function recede(to: number, seconds = 0.05) { if (ctx) for (const x of playing) x.gain.gain.setTargetAtTime(x.gain.gain.value * to, ctx.currentTime, seconds); }
 /** 預先計好一炮要用的聲；power 是充滿時的威力 */
-export function prepare(power: number, materials: string[], shield: boolean) {
+export function prepare(power: number, sonic: boolean, materials: string[], shield: boolean) {
   const p = step(power);
-  order('gun', p); order('bore', p); order('pass', p); order('chase', p); order('hush', SLOW);
+  order('gun', +sonic, p); order('bore', p); order('pass', +sonic, p); order('chase', p); order('hush', SLOW);
   if (shield) order('gong', p); else for (const m of new Set(materials)) order('strike', m, p);
   order('blow', materials[0], p);
   if (p >= 0.6) order('distant', p);
@@ -179,16 +179,17 @@ function tone(freq: number, end: number, dur: number, vol: number, type: Oscilla
 
 /** 彈芯在膛內加速：尖嘯急升 */
 export function rail(power: number) { hush(); boom(0.5 + 0.2 * power, 'bore', step(power)); }
-/** power 0..1；細炮只是「啪」一聲，大炮先至震到入心 */
-export function fire(power: number) {
+/** power 0..1；sonic：初速過了音速，才有音爆 */
+export function fire(power: number, sonic: boolean) {
   recede(0.1, 0.01);
-  boom(0.5 + 0.6 * power, 'gun', step(power));
+  boom((sonic ? 0.55 : 0.5) + 0.55 * power, 'gun', +sonic, step(power));
   // 震耳一刻：其他聲音都聽不到
   if (ctx && out) { out.gain.cancelScheduledValues(ctx.currentTime); out.gain.setValueAtTime(0.12, ctx.currentTime); out.gain.setTargetAtTime(0.75, ctx.currentTime + 0.25, 0.5); }
 }
 /** 飛行：先在靶道旁邊掠過，再跟在彈芯後面 */
-export function pass(power: number) { recede(0.4); boom(0.3 + 0.55 * power, 'pass', step(power)); }
-export function chase(power: number) { recede(0.7); boom(0.4 + 0.4 * power, 'chase', step(power)); }
+export function pass(power: number, sonic: boolean) { recede(sonic ? 0.3 : 0.5); boom((sonic ? 0.45 : 0.3) + 0.5 * power, 'pass', +sonic, step(power)); }
+/** 過了音速，跟着彈芯就聽不到自己的炮聲，只剩風切 */
+export function chase(power: number, sonic: boolean) { recede(sonic ? 0.12 : 0.7, sonic ? 0.03 : 0.05); boom(0.4 + 0.4 * power, 'chase', step(power)); }
 /** 觸靶前一刻，四周靜下來 */
 export function slow() { recede(0.12, 0.03); boom(0.8, 'hush', SLOW); }
 // ---------- 開炮儀式 ----------
