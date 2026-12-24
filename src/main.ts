@@ -69,6 +69,7 @@ try {
 stage.onShell = audio.shell;
 stage.onCell = audio.cell;
 stage.onPower = (cue) => audio.breaker(cue, stage.rank);
+stage.onLock = (cue) => audio.lock(cue, stage.rank);
 stage.onLoad = (cue) => audio.load(cue, tierOf(state.build, 'rail'));
 stage.onPick = (s) => { if (!busy) { slot = s; render(); openShop(true); } };
 
@@ -510,6 +511,7 @@ function startCharge() {
       q = 0;
       stage.trip();
       audio.stopCharge();
+      audio.hush();
       audio.trip();
       toast('跳掣！充電過頭，要重新合閘');
       advance(STEP.power);
@@ -557,6 +559,7 @@ function launch(next: GameState, shot: Shot) {
   const bounced = shot.hit.shieldRatio !== null && shot.hit.shieldRatio < 1;
   const [big, small] = [$('depth').querySelector('b')!, $('depth').querySelector('span')!];
   stage.play(shot, {
+    trigger: () => audio.trigger(stage.rank),
     rail: () => audio.rail(power),
     launch: () => audio.fire(power),
     near: () => audio.whoosh(power),
@@ -658,7 +661,7 @@ function lever(b: HTMLButtonElement, axis: 'x' | 'y', sign: 1 | -1, travel: numb
 }
 lever(loadBtn, 'x', 1, 60, () => ready() && step === STEP.load, doLoad, (p) => stage.pull(p));
 lever(powerBtn, 'y', 1, 44, () => ready() && step === STEP.power, doPower, (p) => stage.throwTo(p));
-lever(fireBtn, 'y', -1, 40, () => ready() && step === STEP.cover, doCover);
+lever(fireBtn, 'y', -1, 40, () => ready() && step === STEP.cover, doCover, (p) => stage.guard(p));
 fireBtn.addEventListener('pointerdown', (e) => { if (e.button === 0 && step === STEP.fire) doFire(); });
 fireBtn.addEventListener('click', (e) => { if (e.detail === 0 && step === STEP.fire) doFire(); });
 chargeBtn.addEventListener('pointerdown', (e) => { if (e.button === 0) { chargeBtn.setPointerCapture(e.pointerId); startCharge(); } });

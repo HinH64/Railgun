@@ -7,6 +7,7 @@ import { buildShell, type Rig } from './carriage';
 import { bake, skin } from './shell';
 import { OUTLET, fusePower, lead, powerModel } from './power';
 import { Breaker, leadWire } from './breaker';
+import { Locks } from './locks';
 import { Meter, type CapSpot } from './meter';
 import { bankOf } from '../sim/physics';
 import { CHAMBER, Loader, RACK } from './loader';
@@ -344,13 +345,25 @@ export function buildLoader(b: Build): Loader | null {
   return l;
 }
 
+/** 電壓錶和發射箱共用的腳架 */
+const postOf = (at: Plan): [number, number] => [at.deck ? at.nose + 1 : 1.9, 1.35];
+/** 發射箱、支撐腳和炮口蓋 */
+export const locksKey = (b: Build) => { const at = plan(b); return [idOf(b, 'frame'), tierOf(b, 'power'), tierOf(b, 'rail'), at.muzzle, at.tail].join(); };
+export function buildLocks(b: Build): Locks | null {
+  const at = plan(b), r = tierOf(b, 'rail'), id = idOf(b, 'frame'), fork = id === 'hydraulic';
+  if (!r) return null;
+  const l = new Locks({ rank: Math.max(1, tierOf(b, 'power')), post: postOf(at), muzzle: { x: at.muzzle + (fork ? 0.62 : 0.12), y: Y, r: fork ? 0.42 : [0, 0.13, 0.19, 0.25][r] + 0.03 },
+    jacks: id && id !== 'sandbag' ? { xs: [at.tail - 0.14, at.nose + 0.14], z: HALF - 0.24, deck: DECK, floor: ({ plinth: 0.16, dock: 0.07 } as Record<string, number>)[id] ?? 0 } : null });
+  l.group.userData.slot = 'frame';
+  return l;
+}
 /** 電量燈和電壓錶；沒有電容就沒有。燈只裝在每列最前那組，後面的看不見 */
 export const meterKey = (b: Build) => [...plan(b).cap, !!idOf(b, 'frame'), tierOf(b, 'rail'), railLength(b)].join();
 export function buildMeter(b: Build): Meter | null {
   const at = plan(b), r = tierOf(b, 'rail'), front = new Map<number, CapSpot>();
   if (!tierOf(b, 'cap')) return null;
   for (const [x, z, id] of at.cap) if (id && z >= (front.get(x)?.z ?? -Infinity)) front.set(x, { x, z, y: at.deck ? 0.13 : 0, tier: PART[id].tier, scale: SIZE.cap[PART[id].tier] });
-  const m = new Meter([...front.values()], bankOf(b).overcharge, { x0: at.deck ? 1.35 : 0.2, x1: at.muzzle - 0.35, y: Y - [0.3, 0.3, 0.44, 0.58][r] - 0.08, z: [0.25, 0.25, 0.38, 0.5][r] + 0.15 }, [at.deck ? at.nose + 1 : 1.9, 1.35]);
+  const m = new Meter([...front.values()], bankOf(b).overcharge, { x0: at.deck ? 1.35 : 0.2, x1: at.muzzle - 0.35, y: Y - [0.3, 0.3, 0.44, 0.58][r] - 0.08, z: [0.25, 0.25, 0.38, 0.5][r] + 0.15 }, postOf(at));
   m.group.userData.slot = 'cap';
   return m;
 }

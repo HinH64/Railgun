@@ -165,6 +165,23 @@ export function arm(rank: number) {
   for (let i = 0; i < 4; i++) { tone(52, 36, 0.16, 0.6, 'sine', 1.25 + i * 0.95); tone(48, 34, 0.16, 0.4, 'sine', 1.47 + i * 0.95); }
   cueing = false;
 }
+/** 揭蓋之後：支撐腳落地、炮口打開、可以發射 */
+export function lock(cue: 'guard' | 'jack' | 'cap' | 'ready', rank: number) {
+  if (cue === 'guard') { noise(0.03, 0.4, 5200, 1800); tone(700, 460, 0.05, 0.2, 'triangle'); noise(0.5, 0.16 + 0.05 * rank, 700, 260, { type: 'bandpass', q: 2, attack: 0.3, delay: 0.12 }); }
+  if (cue === 'jack') { noise(0.14, 0.6, 1100, 120, { wet: 0.4 }); tone(82, 34, 0.26, 0.5 + 0.14 * rank, 'sine', 0, 0.25); }
+  if (cue === 'cap') {
+    if (rank < 2) { tone(210, 620, 0.07, 0.5, 'sine'); noise(0.05, 0.3, 1800, 700); }
+    else if (rank === 2) { noise(0.05, 0.5, 4200, 1200, { wet: 0.3 }); noise(0.07, 0.6, 2600, 300, { delay: 0.32, wet: 0.4 }); tone(330, 180, 0.2, 0.35, 'triangle', 0.32, 0.4); }
+    else for (let i = 0; i < 8; i++) { noise(0.025, 0.34, 5600, 1800, { delay: i * 0.03, wet: 0.3 }); tone(380 + i * 34, 260, 0.05, 0.16, 'square', i * 0.03, 0.3); }
+  }
+  if (cue === 'ready') for (const d of [0, 0.11]) tone(rank > 1 ? 1180 : 880, rank > 1 ? 1180 : 880, 0.07, 0.2, 'square', d, 0.25);
+}
+/** 按下發射掣：掣聲、電容一下過放電 */
+export function trigger(rank: number) {
+  hush();
+  noise(0.03, 0.7, 4800, 1200); tone(300, 150, 0.05, 0.5, 'square');
+  tone(1100, 60, 0.28, 0.2 + 0.06 * rank, 'sawtooth', 0.05, 0.3); noise(0.24, 0.35, 5200, 400, { delay: 0.06, type: 'bandpass', q: 1.5 });
+}
 /** 外殼：打開是一連串鎖扣鬆開，合上是噴氣加一下悶響 */
 export function shell(open: boolean, loose: boolean) {
   if (loose) { for (let i = 0; i < 4; i++) { noise(0.05, open ? 0.3 : 0.4, 1600, 300, { delay: i * 0.07 }); tone(190 - i * 14, 90, 0.07, 0.25, 'triangle', i * 0.07); } return; }

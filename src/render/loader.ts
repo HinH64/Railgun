@@ -118,6 +118,8 @@ export class Loader {
     } });
   }
 
+  /** 炮閂和托盤跟炮管後座 */
+  slide(x: number) { this.block.position.x = x; this.tray.position.x = FRONT + x; }
   /** t：0 未裝，1 已鎖上。傳回電樞尾的位置，給火花用 */
   pose(t: number) {
     const { job, bed } = this, { slug, len, armature, r, tier } = job, idle = t <= 0 || t >= 1;
