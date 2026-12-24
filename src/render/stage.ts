@@ -31,7 +31,7 @@ export type PowerCue = 'throw' | 'phase' | 'contact';
 const THROW_TIME = [1.3, 1.2, 1.7];
 /** 自動裝彈要幾多秒 */
 const LOAD_TIME = 2.5;
-export interface ShotHooks { trigger(): void; rail(): void; launch(): void; near(): void; impact(): void; depth(mm: number): void; layer(index: number): void; burst(): void; far(): void; smash(): void; end(): void }
+export interface ShotHooks { trigger(): void; rail(): void; launch(): void; near(): void; impact(round: number): void; depth(mm: number): void; layer(index: number): void; burst(): void; far(): void; smash(): void; end(): void }
 
 type Peek = 'breech' | 'switch' | 'muzzle';
 const ARM_TIME = [1.2, 1.4, 1.7];
@@ -591,9 +591,9 @@ export class Stage {
     this.targetDef = t;
     this.resetTarget();
   }
-  private resetTarget() {
+  private resetTarget(tidy = true) {
     if (this.target) dispose(this.target.group);
-    this.chips.clear();
+    if (tidy) this.chips.clear();
     this.target = buildTarget(this.targetDef!);
     this.target.group.position.set(TARGET_X, 0, 0);
     this.scene.add(this.target.group);
@@ -663,23 +663,26 @@ export class Stage {
   }
 
   /** 播放一炮；動畫跑完後呼叫 hooks.end，鏡頭會停在目標前，直到 home() */
-  play(shot: Shot, hooks: ShotHooks) {
+  play(shot: Shot, hooks: ShotHooks, i = 0) {
+    // 連射：第一炮播足，之後留在目標前面，一炮接一炮
+    const quick = i > 0, more = i < shot.rounds.length - 1, beat = quick ? 0.25 : 1;
     // 由揭蓋的角度直接接落去，不用先跳回原位
-    const eye = this.camera.position.clone(), spot = (this.peek ? this.lookNow : this.orbit.target).clone();
+    const eye = this.camera.position.clone(), spot = (this.peek || quick ? this.lookNow : this.orbit.target).clone();
     this.unpeek();
     this.camera.position.copy(eye);
     this.breakerBox?.pose(1);
-    this.resetTarget();
+    this.resetTarget(!quick);
+    if (this.slug) { dispose(this.slug); this.slug = null; }
     this.unload();
     this.stand(false);
     this.armed = false;
     this.arming = { t: this.arming?.t ?? 0, goal: 1, done: true };
     const spent = clamp(this.charge);
     this.charge = 0;
-    this.speed = 1;
+    if (!quick) this.speed = 1;
     this.orbit.enabled = false;
     this.frame.visible = false;
-    const { gun, hit, target } = shot, model = this.target!, fx = this.fx;
+    const { target } = shot, { gun, hit } = shot.rounds[i], model = this.target!, fx = this.fx;
     const slugId = idOf(shot.build, 'projectile')!, scale = 1.15, shape = slugSize(slugId, shot.build.slug);
     const size = (shape.len / 2) * scale; // 尖端到中心
     const slug = slugMesh(slugId, shot.build.slug);
@@ -693,16 +696,17 @@ export class Stage {
     const muzzle = railLength(shot.build), P = 0.22 + 0.78 * clamp(Math.log10(gun.kinetic + 1) / 6.2);
     const mach = gun.velocity / 343, id = target.id, soft = isSoft(target.layers[0].material);
     const heat = soft && id !== 'wood' ? 0 : clamp(0.28 + hit.impactVelocity / 1500), bore = Math.max(0.1, shape.r * scale * 1.45);
-    let phase: 'trigger' | 'rail' | 'exit' | 'flight' | 'near' | 'impact' | 'bounce' | 'after' = 'trigger', t = 0, layer = -1, ended = false, struck = false;
+    let phase: 'trigger' | 'rail' | 'exit' | 'flight' | 'near' | 'impact' | 'bounce' | 'after' = quick ? 'near' : 'trigger', t = 0, layer = -1, ended = false, struck = false;
     // 後面有東西：夠慢就停在它前面，太快就打爛它
     const pot = model.behind, held = pot && shot.job?.ok ? TARGET_X + pot.x - 0.8 - size : Infinity;
     let smashed = false;
     const from = new T.Vector3(), v = new T.Vector3();
     const go = (p: typeof phase) => { phase = p; t = 0; from.copy(slug.position); };
-    const finish = () => { if (!ended) { ended = true; hooks.end(); } };
+    const finish = () => { if (!ended) { ended = true; if (more) this.play(shot, hooks, i + 1); else hooks.end(); } };
     this.lookNow.copy(spot); this.look.copy(spot); this.want.copy(eye);
     const place = layout(shot.build), banks = place.cap.filter((c) => c[2]);
-    slug.visible = false;
+    slug.visible = quick;
+    if (quick) { slug.position.set(TARGET_X - size - 9, AXIS, 0); from.copy(slug.position); }
 
     // 深度 (mm) → 畫面 x
     const toX = (mm: number) => {
@@ -819,22 +823,23 @@ export class Stage {
         if (k === 1) { go('near'); camTarget(); this.cut(); }
       } else if (phase === 'near') {
         // ---- 觸靶前一刻 ----
-        const k = clamp(t / 0.4);
+        const k = clamp(t / (quick ? 0.22 : 0.4));
+        if (quick) model.group.position.y = 0.9 * (1 - clamp(k * 1.6)) ** 2; // 新目標落位
         slug.position.x = from.x + (TARGET_X - size - 0.02 - from.x) * k ** 1.5;
         slug.rotation.x += rt * 6;
-        this.pace = 0.16;
+        this.pace = quick ? 1 : 0.16;
         this.punch = -4 * k;
         camTarget();
         this.every('trail2', 40, rt, () => fx.emit({ kind: PUFF, at: { x: slug.position.x - size, y: AXIS + spread(0.05), z: spread(0.05) }, v: [-0.5, 0, 0], size: [0.07, 0.25 * P + 0.05], life: 0.12, heat: 0.6 * P, cool: 2, tint: STEAM, alpha: 0.3 }));
         if (k === 1) {
-          hooks.impact();
+          hooks.impact(i);
           const m = { x: TARGET_X - 0.05, y: AXIS, z: 0.05 };
           this.flashAt({ x: TARGET_X - 1, y: AXIS + 0.3, z: 1.4 }, (soft ? 12 : 25) + (soft ? 25 : 90) * P * P, bounced ? '#ff9a70' : '#ffd0a0');
           this.hit(0.4 + 0.55 * P, soft ? 0.12 : 0.25 + 0.35 * P, 7 * P);
           this.flare = soft ? 0.15 : 0.55 * P;
           this.post.shock(m, 5 * P + 1.5, 0.03 + 0.05 * P, 0.65);
           this.dustRing({ x: TARGET_X - 0.2, y: 0, z: 0.5 }, 14 + 20 * P, 2 + 5 * P, 0.5 + 0.7 * P);
-          this.stop(0.09 + 0.07 * P);
+          this.stop((0.09 + 0.07 * P) * beat);
           model.pierce(-1, P);
           if (bounced) {
             model.pierce(0, P); model.shield!.ping(P);
@@ -862,9 +867,9 @@ export class Stage {
         }
       } else if (phase === 'impact') {
         // ---- 穿甲：慢鏡鑽入 ----
-        const far = back - TARGET_X, dur = Math.min(3.4, id === 'paper' || id === 'gate' || id === 'can' ? 0.3 + far * 0.17 : 0.8 + far * 0.42 + target.layers.length * 0.08), k = clamp(t / dur), p = hit.cleared ? k ** 1.15 : 1 - (1 - k) ** 2.4;
+        const far = back - TARGET_X, dur = Math.min(quick ? 0.25 : 3.4, id === 'paper' || id === 'gate' || id === 'can' ? 0.3 + far * 0.17 : 0.8 + far * 0.42 + target.layers.length * 0.08), k = clamp(t / dur), p = hit.cleared ? k ** 1.15 : 1 - (1 - k) ** 2.4;
         const dx = far * p, mm = k === 1 ? hit.depth : Math.min(hit.depth, toMm(dx));
-        this.pace = 0.3 + 0.25 * k;
+        this.pace = quick ? 0.7 : 0.3 + 0.25 * k;
         this.punch = -3 * (1 - k);
         camTarget(0.4 * k);
         slug.position.set(TARGET_X + dx - size * (hit.cleared ? 1 : 1 - 0.35 * k), AXIS, 0.03);
@@ -887,7 +892,7 @@ export class Stage {
             const whole = now % target.per === 0; // 整件打穿
             if (soft) this.splash(id, e, 1, P, whole ? 0.8 : 0.3);
             else { const n = whole && target.n > 1 ? 1.3 : 0.7; this.sparks(e, (40 + 60 * P) * n, 1, 6 + 10 * P, 0.6, 1); this.splash(id, e, 1, P, 0.35 * n); fx.emit({ kind: GLOW, at: e, size: [0.6, 2 * P], life: 0.2, hot: [8, 4, 1.6] }); if (whole) this.fire(e, 8 + 14 * P, () => [rand(1, 7) * P, spread(5) * P, spread(5) * P], 0.35 + 0.5 * P, 0.7); }
-            this.stop(target.layers.length > 8 ? 0.015 : 0.035);
+            this.stop((target.layers.length > 8 ? 0.015 : 0.035) * beat);
           }
           layer = now;
           hooks.layer(now);
@@ -917,7 +922,7 @@ export class Stage {
               fx.emit({ kind: GLOW, at: e, size: [0.8, 3 * P], life: 0.12, hot: [7, 4.2, 1.8], cool: 2 });
             }
             this.dustRing({ x: back, y: 0, z: 0.3 }, 18 + 26 * P, 3 + 6 * P, 0.7 + 0.8 * P);
-            this.stop(0.08 + 0.06 * P);
+            this.stop((0.08 + 0.06 * P) * beat);
             this.pace = 0.16;
           }
           struck = false;
@@ -941,7 +946,7 @@ export class Stage {
         this.ember.intensity *= Math.exp(-rt * 1.6);
         glow(Math.max(0, (soft ? 0.4 : 4 * heat) - k * 1.6));
         if (hit.cleared) {
-          this.pace = k < 0.5 ? 0.16 + k * 0.3 : 1;
+          this.pace = more ? 0.7 : k < 0.5 ? 0.16 + k * 0.3 : 1;
           slug.visible = slug.position.x < CLIFF_X;
           if (slug.position.x < held) slug.position.x = Math.min(held, slug.position.x + rt * (held < Infinity ? 3.2 : k < 0.5 ? 9 : 60));
           else slug.position.y = Math.max(0.16, slug.position.y - rt * 3.2);
@@ -949,6 +954,7 @@ export class Stage {
           const view = Math.min(end, 5), d = (4.6 + view * 0.7) * this.wide(1.5);
           this.look.set(TARGET_X + end + 2 + 3 * P, AXIS + 0.5, -0.8);
           this.want.set(TARGET_X + end - view * 0.5 - d * 0.62, AXIS + d * 0.24, d * 0.8);
+          if (more) camTarget(0.4);
           if (!struck && k > 1.05 && P > 0.6 && !soft && held === Infinity) {
             struck = true;
             hooks.far();
@@ -967,7 +973,7 @@ export class Stage {
           this.every('smoulder', soft ? 0 : 16 * Math.max(0, 1 - k * 0.35), rt, () => fx.emit({ kind: PUFF, at: { x: TARGET_X + rand(0.1), y: AXIS + 0.05, z: 0.06 }, v: [-rand(0.1, 0.5), rand(0.5, 1.2), 0.1], size: [0.06, rand(0.25, 0.5)], life: rand(0.8, 1.6), heat: 0.3, cool: 5, tint: SMOKE, alpha: 0.35, drag: 0.8 }));
           if (!soft) this.every('drip', 14 * Math.max(0, 1 - k), rt, () => fx.emit({ kind: STREAK, at: { x: TARGET_X - 0.04, y: AXIS - 0.06, z: 0.06 }, v: [-rand(0.2, 1), 0, spread(0.4)], size: [0.03, 0.02], life: 0.9, heat: 0.9 * heat, gravity: 8 }));
         }
-        if (k > (hit.cleared ? 1.75 : 1)) finish();
+        if (k > (more ? 0.28 : hit.cleared ? 1.75 : 1)) finish();
       }
       if (!v.equals(slug.position)) v.copy(slug.position);
       // 超音速才有激波錐，馬赫數越高越窄
@@ -981,7 +987,7 @@ export class Stage {
       }
       if (phase !== 'after' || !hit.cleared) this.focus.set(v.x + (phase === 'flight' ? 9 : 0), AXIS, 0);
     };
-    hooks.trigger();
+    if (quick) hooks.launch(); else hooks.trigger();
   }
 
   /** 回到工作台 */

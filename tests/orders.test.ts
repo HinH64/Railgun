@@ -4,8 +4,8 @@ import { stack } from '../src/sim/targets';
 import { ASKS } from '../src/sim/requests';
 import { fireGun, hitTarget, shapeTip } from '../src/sim/physics';
 import { FULL_DATA, estimate } from '../src/sim/estimate';
-import { LEVELS, TYPES, draw, judge, outlook, restock, type JobType, type Order } from '../src/sim/orders';
-import { abandon, askOf, load, lockedBy, newBuild, newGame, planPrint, resale, savePrint, shoot, usePrint, type GameState } from '../src/sim/game';
+import { LEVELS, TYPES, burstWear, draw, judge, outlook, restock, wearOf, type JobType, type Order } from '../src/sim/orders';
+import { load, newBuild, newGame, planPrint, resale, savePrint, shoot, usePrint, type GameState } from '../src/sim/game';
 
 const after = (n: number) => Object.fromEntries(ASKS.slice(0, n).map((a) => [a.key, 1]));
 const gunOf = (parts: Record<string, number>, slug = { length: 0.05, diameter: 0.006 }): Build => {
@@ -80,15 +80,15 @@ describe('Lab：初速要準', () => {
   const v = fireGun(STRONG)!.velocity, mass = fireGun(STRONG)!.slugMass;
   it('命中一次就完成，一次過收足片酬', () => {
     const s = withOrder('speed', STRONG, { limit: v, tol: 0.1, mass: mass * 0.9 }), r = shoot(s, 1, half)!;
-    expect(lockedBy(s)).toBeNull();
+    expect(r.shot.rounds).toHaveLength(1);
     expect(r.shot.job).toMatchObject({ ok: true, status: 'done' });
     expect(r.shot.pay.total).toBe(s.orders[0].bounty);
     expect(r.state.jobs.speed).toBe(1);
     expect(r.state.pick.startsWith('job-')).toBe(false);
   });
   it('舊存檔「5 炮中 3 次」的單會改用新規則', () => {
-    const { job } = load(JSON.stringify(withOrder('speed', STRONG, { need: 3, tries: 5, hits: 2, shots: 4 }))).state.orders.find((o) => o.job.type === 'speed')!;
-    expect(job).toMatchObject({ need: 1, tries: 3, hits: 0, shots: 2 });
+    const { job } = load(JSON.stringify(withOrder('speed', STRONG, { need: 3, tries: 5, hits: 2, shots: 4 } as object))).state.orders.find((o) => o.job.type === 'speed')!;
+    expect(job).toMatchObject({ shots: 2 });
   });
   it('太快、太慢、彈芯太輕都不算，餘下炮數不夠就失敗', () => {
     const why = (limit: number, m = 0) => shoot(withOrder('speed', STRONG, { limit, tol: 0.05, mass: m }), 1, half)!.shot.job!;
@@ -103,35 +103,51 @@ describe('Lab：初速要準', () => {
 });
 
 describe('政府：連射和人質靶', () => {
-  it('連射中途不可轉做其他，做完五炮先收尾數', () => {
-    let s = withOrder('burst', STRONG, { limit: 500 });
-    const { bounty } = s.orders[0];
-    let paid = 0;
-    for (let i = 1; i <= 5; i++) {
-      const r = shoot({ ...s, pick: 'fridgex3' }.orders[0].job.shots ? { ...s, pick: 'fridgex3' } : s, 1, half)!;
-      expect(r.shot.ask.key).toBe('job-burst');
-      paid += r.shot.pay.total; s = r.state;
-      expect(!!lockedBy(s)).toBe(i < 5);
+  it('按一次就射完 5 炮，一次過收錢；損耗、電費和試射資料照五炮計', () => {
+    const s = { ...withOrder('burst', STRONG, { limit: 500 }), money: 1000 }, one = shoot({ ...s, pick: 'steelx1' }, 1, half)!, r = shoot(s, 1, half)!;
+    expect(r.shot.rounds).toHaveLength(5);
+    expect(r.shot.job).toMatchObject({ ok: true, status: 'done' });
+    expect(r.shot.pay.total).toBe(s.orders[0].bounty);
+    expect(r.shot.fee).toBeGreaterThan(one.shot.fee * 4);
+    expect(1 - r.state.health).toBeCloseTo(wearOf(r.shot.rounds), 9);
+    expect(r.state.known.butt).toBe(3);
+    expect(r.state.jobs.burst).toBe(1);
+    expect(r.state.pick.startsWith('job-')).toBe(false);
+  });
+  it('中間散熱時間短，所以越射越蝕，估計跟實際一樣', () => {
+    const s = withOrder('burst', STRONG, { limit: 500 }), draws = [1, 0, 0], w = shoot(s, 1, () => { draws.push(draws.shift()!); return draws[2]; }) /* 不爆電容、電源十足 */!.shot.rounds.map((r) => r.gun.wear);
+    for (let i = 1; i < 5; i++) expect(w[i]).toBeGreaterThan(w[i - 1]);
+    expect(burstWear(STRONG).wear).toBeCloseTo(w.reduce((a, x) => a + x, 0), 9);
+  });
+  it('射不穿就即刻停火；損耗超標也停火，錢不付，可以改炮再試', () => {
+    const weak = shoot(withOrder('burst', newBuild(), { limit: 500 }, 5), 1, half)!;
+    expect(weak.shot.rounds).toHaveLength(1);
+    expect(weak.shot.job).toMatchObject({ status: 'going', pay: 0 });
+    const s = withOrder('burst', STRONG, {}), first = fireGun(STRONG)!.wear * 100, r = shoot({ ...s, orders: s.orders.map((o) => ({ ...o, job: { ...o.job, limit: first * 2.5 } })) }, 1, half)!;
+    expect(r.shot.rounds.length).toBeGreaterThan(1);
+    expect(r.shot.rounds.length).toBeLessThan(5);
+    expect(r.shot.job!.why).toContain('停火');
+    expect(r.state.pick).toBe('job-burst');
+    expect(shoot(withOrder('burst', newBuild(), { shots: 2 }, 5), 1, half)!.shot.job!.status).toBe('failed');
+  });
+  it('最後一炮因為軌道磨蝕而射不穿，開炮前會講明', () => {
+    // 逐少改彈芯，找出第 1 炮穿得過、第 5 炮穿不過的一份
+    let found = 0;
+    for (let n = 1; n < 30; n++) for (let diameter = 0.008; diameter < 0.014; diameter += 0.0002) {
+      const b = { ...STRONG, slug: { length: 0.1, diameter } }, health = 1;
+      const { last } = burstWear(b, { health }), t = stack('butt', n), m = (h: number) => hitTarget(b, fireGun(b, { health: h })!, t, 0).margin;
+      if (m(health) < 1 || m(last) >= 1) continue;
+      found++;
+      const o = { ...draw('burst', 9, 0)!, kind: 'butt', n }; o.job.limit = 1e4;
+      expect(outlook(o, b, estimate(b, t, 3, { health })!, { health })).toMatchObject({ verdict: 'short', note: '第 5 炮會射不穿' });
     }
-    expect(paid).toBe(bounty);
-    expect(s.jobs.burst).toBe(1);
+    expect(found).toBeGreaterThan(0);
   });
-  it('射不穿一炮就失敗；損耗超標也失敗', () => {
-    expect(shoot(withOrder('burst', newBuild(), { limit: 500 }, 5), 1, half)!.shot.job!.status).toBe('failed');
-    const r = shoot(withOrder('burst', STRONG, { limit: 0.001 }), 1, half)!;
-    expect(r.shot.hit.cleared).toBe(true);
-    expect(r.shot.job).toMatchObject({ status: 'failed', pay: 0 });
-  });
-  it('連射散熱時間短，會比平時熱', () => {
-    const burst = shoot(withOrder('burst', STRONG, { limit: 500 }), 1, half)!.state.heat;
-    expect(burst).toBeGreaterThan(shoot({ ...withOrder('burst', STRONG), pick: 'steelx1' }, 1, half)!.state.heat);
-  });
-  it('放棄連射：解鎖，不會有錢', () => {
-    const s = withOrder('burst', STRONG, { shots: 2, hits: 2 }), t = abandon(s)!;
-    expect(lockedBy(t)).toBeNull();
-    expect(t.money).toBe(s.money);
-    expect(askOf(t).job).toBeUndefined();
-    expect(abandon(t)).toBeNull();
+  it('舊存檔射到一半的連射單：成功的炮不當失手', () => {
+    const { state } = load(JSON.stringify(withOrder('burst', STRONG, { need: 5, tries: 5, hits: 3, shots: 3, wear: 0.02 } as object)));
+    const { job } = state.orders.find((o) => o.job.type === 'burst')!;
+    expect(job.shots).toBe(0);
+    expect(shoot(state, 1, half)!.shot.rounds.length).toBeGreaterThan(0);
   });
   it('人質靶：穿得過但太快就不算', () => {
     const run = (limit: number) => shoot(withOrder('guard', STRONG, { limit }), 1, half)!;
@@ -142,7 +158,7 @@ describe('政府：連射和人質靶', () => {
   });
   it('判定只看一炮，不會改動原本的單', () => {
     const o = draw('guard', 9, 0)!, was = structuredClone(o), g = fireGun(STRONG)!;
-    judge(o, g, hitTarget(STRONG, g, stack(o.kind, o.n)));
+    judge(o, [{ gun: g, hit: hitTarget(STRONG, g, stack(o.kind, o.n)) }]);
     expect(o).toEqual(was);
   });
 });
@@ -167,20 +183,18 @@ describe('藍圖', () => {
     const back = usePrint({ ...s, build: { ...STRONG, slug: { length: 0.05, diameter: 0.006 } } }, 0)!;
     expect(back).toMatchObject({ health: 0.5, heat: 0.4, money: 0 });
   });
-  it('不夠錢或者連射中不能換', () => {
+  it('不夠錢或者空格不能換', () => {
     const s = savePrint({ ...newGame(), build: STRONG }, 0, 'A');
     expect(usePrint({ ...s, build: newBuild() }, 0)).toBeNull();
-    expect(usePrint({ ...withOrder('burst', STRONG, { shots: 1, hits: 1 }), prints: s.prints }, 0)).toBeNull();
     expect(usePrint(s, 2)).toBeNull();
   });
 });
 
 describe('存檔', () => {
   it('訂單進度、完成數和藍圖會記住', () => {
-    const s = savePrint({ ...withOrder('burst', STRONG, { shots: 2, hits: 2, wear: 0.03 }), jobs: { speed: 2 } }, 1, 'A');
+    const s = savePrint({ ...withOrder('burst', STRONG, { shots: 2 }), jobs: { speed: 2 } }, 1, 'A');
     const back = load(JSON.stringify(s)).state;
     expect(back.orders.find((o) => o.job.type === 'burst')).toEqual(s.orders[0]);
-    expect(lockedBy(back)).not.toBeNull();
     expect(back.jobs).toEqual({ speed: 2 });
     expect(back.prints).toEqual(s.prints);
   });

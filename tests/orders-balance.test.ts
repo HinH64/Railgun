@@ -37,7 +37,7 @@ function solve(o: Order, money: number) {
 }
 
 const order = (type: JobType, l: (typeof LEVELS)[JobType][number]): Order => ({ key: 'job-' + type, kind: l.kind, n: l.n, bounty: 1, from: '', text: '',
-  job: { type, need: 1, tries: type === 'burst' ? 5 : 1, hits: 0, shots: 0, limit: l.limit, tol: l.tol ?? 0, mass: l.mass ?? 0, wear: 0, until: 0 } });
+  job: { type, shots: 0, limit: l.limit, tol: l.tol ?? 0, mass: l.mass ?? 0, until: 0 } });
 
 describe('訂單平衡', () => {
   for (const t of TYPES) for (const l of LEVELS[t]) it(`${t} 第 ${l.from} 則後：${l.kind}x${l.n} ≤ ${l.limit}`, () => {

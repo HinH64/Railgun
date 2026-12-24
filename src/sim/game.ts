@@ -4,7 +4,7 @@ import { ASKS, VISITOR, askAt, drawEncore, isKey, redos, showVisitor, targetFor,
 import { KINDS, type Target } from './targets';
 import { FULL_DATA } from './estimate';
 import { granted, measure } from './wish';
-import { BURST_PAUSE, ROUNDS, TYPES, doneCount, judge, restock, type Job, type JobType, type Order, type Verdict } from './orders';
+import { BURST_PAUSE, TRIES, TYPES, doneCount, goOn, judge, restock, type Job, type JobType, type Order, type Round, type Verdict } from './orders';
 import { readLivery, stock, type Livery } from './livery';
 
 export interface GameState {
@@ -45,14 +45,7 @@ export const newGame = (): GameState => ({ version: 4, money: 0, build: newBuild
 
 /** 目前可以接的留言 */
 export const asksOf = (s: GameState): Ask[] => [...upcoming(s.best), ...redos(s.best, s.wishes), ...(s.encore ? [s.encore] : []), ...(showVisitor(s.best) ? [VISITOR] : [])];
-/** 連射測試做到一半：不可以改炮、維修或轉做其他 */
-export const lockedBy = (s: GameState): Order | null => s.orders.find((o) => o.job.type === 'burst' && o.job.shots > 0) ?? null;
-export const askOf = (s: GameState): Ask => lockedBy(s) ?? s.orders.find((o) => o.key === s.pick) ?? asksOf(s).find((a) => a.key === s.pick) ?? asksOf(s)[0];
-/** 放棄連射測試：這張單作廢，換一張新的 */
-export function abandon(s: GameState): GameState | null {
-  const o = lockedBy(s);
-  return o && { ...s, orders: restock(s.orders.filter((x) => x !== o), doneCount(s.best), s.shots), pick: upcoming(s.best)[0].key };
-}
+export const askOf = (s: GameState): Ask => s.orders.find((o) => o.key === s.pick) ?? asksOf(s).find((a) => a.key === s.pick) ?? asksOf(s)[0];
 /** 對目前目標有幾多試射資料 */
 export const knownOf = (s: GameState) => s.known[askOf(s).kind] ?? 0;
 export const targetOf = (s: GameState): Target => targetFor(askOf(s));
@@ -148,7 +141,7 @@ export function planPrint(s: GameState, i: number): { cost: number; next: GameSt
 }
 export function usePrint(s: GameState, i: number): GameState | null {
   const p = planPrint(s, i);
-  return p && p.next.money >= 0 && !lockedBy(s) ? p.next : null;
+  return p && p.next.money >= 0 ? p.next : null;
 }
 export const savePrint = (s: GameState, i: number, name: string): GameState => ({ ...s, prints: s.prints.map((p, k) => (k === i ? { name, build: structuredClone(s.build) } : p)) });
 
@@ -177,6 +170,8 @@ export function payout(target: Target, hit: HitResult, best: number, style = 0, 
 const VIEWS = 38; // 每 $1 廣告費大約要幾多觀看
 
 export interface Shot {
+  /** 每一炮；連射有多過一炮，gun 和 hit 是最後一炮 */
+  rounds: Round[];
   gun: GunResult; hit: HitResult; target: Target; pay: ReturnType<typeof payout>; before: number; build: Build;
   fee: number; fault: number; net: number; charge: number;
   views: number;
@@ -201,26 +196,38 @@ function pickFault(b: Build, charge: number, roll: number) {
 }
 
 export function shoot(s: GameState, charge: number, rnd: () => number): { state: GameState; shot: Shot } | null {
-  const b = s.build, base = fireGun(b, { charge, health: s.health, heat: s.heat });
-  if (!base) return null;
-  const blown = rnd() < base.faultChance ? pickFault(b, charge, rnd()) : null;
-  const jitter = 1 - (1 - supplyOf(b).stability) * rnd();
-  const gun = fireGun(b, { charge, health: s.health, heat: s.heat, energyFactor: jitter * (blown ? Math.max(0.6, 1 - blown.stats.energy / bankOf(b).stored) : 1) })!;
+  const b = s.build;
+  if (!canFire(b)) return null;
   const ask = askOf(s), target = targetFor(ask), extra = ask.key === 'encore', order = s.orders.find((o) => o === ask) ?? null, before = extra || order ? 0 : s.best[ask.key] ?? 0;
-  const hit = hitTarget(b, gun, target, rnd() ** 1.5);
+  // 連射：按一次掣，同一個電量自動射完一組，中間只有很短時間散熱
+  const rounds: Round[] = [], broken: NonNullable<ReturnType<typeof pickFault>>[] = [];
+  let { health, heat } = s, more = true;
+  while (more) {
+    const base = fireGun(b, { charge, health, heat });
+    if (!base) return null;
+    const blown = rnd() < base.faultChance ? pickFault(b, charge, rnd()) : null;
+    const jitter = 1 - (1 - supplyOf(b).stability) * rnd();
+    const gun = fireGun(b, { charge, health, heat, energyFactor: jitter * (blown ? Math.max(0.6, 1 - blown.stats.energy / bankOf(b).stored) : 1) })!;
+    rounds.push({ gun, hit: hitTarget(b, gun, target, rnd() ** 1.5) });
+    if (blown) broken.push(blown);
+    more = !!order && goOn(order.job, rounds);
+    health = Math.max(0, health - gun.wear);
+    heat = Math.min(3, coolDown(b, heat + gun.heatRise, more ? BURST_PAUSE : 1));
+  }
+  const { gun, hit } = rounds[rounds.length - 1];
   const wish = ask.wish ? { value: measure(ask.wish.kind, gun, hit), ok: granted(ask.wish, gun, hit) } : null;
-  const job = order && judge(order, gun, hit);
+  const job = order && judge(order, rounds);
   // 訂單按條件付款，不是片酬，所以沒有觀看和上鏡加成
   const pay = job ? { clear: job.status === 'done' ? job.pay : 0, fresh: job.status === 'done' ? 0 : job.pay, repeat: 0, wish: 0, style: 0, total: job.pay }
     : payout(target, hit, before, statsOf(b, 'frame')!.style, wish?.ok ? ask.wish!.bonus : 0);
-  const seen = s.known[ask.kind] ?? 0, known = { ...s.known, [ask.kind]: Math.min(FULL_DATA, seen + 1) };
+  const seen = s.known[ask.kind] ?? 0, known = { ...s.known, [ask.kind]: Math.min(FULL_DATA, seen + rounds.length) };
   const purse = s.money + pay.total;
   // 開支不會令錢變負數
-  const fee = Math.min(gun.fee, purse), fault = blown ? Math.min(Math.ceil(blown.part.price * FAULT_RATE), purse - fee) : 0;
+  const fee = Math.min(rounds.reduce((f, r) => f + r.gun.fee, 0), purse), fault = Math.min(broken.reduce((f, x) => f + Math.ceil(x.part.price * FAULT_RATE), 0), purse - fee);
   const views = job ? 0 : Math.round(pay.total * VIEWS * (0.8 + 0.4 * rnd()));
   const best = extra || job ? s.best : { ...s.best, [ask.key]: Math.max(before, hit.fraction) };
   const next: GameState = {
-    ...s, money: purse - fee - fault, health: Math.max(0, s.health - gun.wear), heat: Math.min(3, coolDown(b, s.heat + gun.heatRise, job?.after.type === 'burst' && job.status === 'going' ? BURST_PAUSE : 1)), shots: s.shots + 1, best, known, wishes: wish?.ok ? { ...s.wishes, [ask.key]: 1 } : s.wishes, views: s.views + views,
+    ...s, money: purse - fee - fault, health, heat, shots: s.shots + 1, best, known, wishes: wish?.ok ? { ...s.wishes, [ask.key]: 1 } : s.wishes, views: s.views + views,
     encore: !job && hit.cleared && (extra || !s.encore) ? drawEncore(best, rnd) : s.encore,
   };
   const left = job && order ? s.orders.flatMap((o) => (o !== order ? [o] : job.status === 'going' ? [{ ...o, job: job.after }] : [])) : s.orders;
@@ -231,7 +238,7 @@ export function shoot(s: GameState, charge: number, rnd: () => number): { state:
   else if (next.pick.startsWith('job-')) next.pick = ask.key;
   const open = asksOf(s).map((a) => a.key), fresh = !job && hit.cleared ? asksOf(next).find((a) => !a.redo && !open.includes(a.key) || (extra && a.key === 'encore')) ?? null : null;
   if (!job && hit.cleared && !extra && !(ask.redo && !wish?.ok)) next.pick = upcoming(best)[0].key;
-  return { shot: { ask, job, wish, learned: seen < FULL_DATA ? seen + 1 : null, gun, hit, target, pay, before, build: structuredClone(b), fee, fault, charge, blown: blown?.part.name ?? null, net: pay.total - fee - fault, views, fresh }, state: next };
+  return { shot: { ask, job, wish, learned: seen < FULL_DATA ? known[ask.kind] : null, rounds, gun, hit, target, pay, before, build: structuredClone(b), fee, fault, charge, blown: broken[0]?.part.name ?? null, net: pay.total - fee - fault, views, fresh }, state: next };
 }
 
 /** 砌不出能開的炮又不夠錢時，補到起步資金，避免卡死 */
@@ -257,11 +264,11 @@ const readAsk = (a: Partial<Ask> | null | undefined): Ask | null => (a && KINDS[
 function readOrder(o: Partial<Order> | null | undefined, shots: number): Order | null {
   const j = o?.job as Partial<Job> | undefined, type = TYPES.find((t) => t === j?.type);
   if (!o || !j || !type || !KINDS[o.kind ?? ''] || KINDS[o.kind!].shield) return null;
-  // 炮數跟現時規則，不跟存檔
-  const [need, tries] = ROUNDS[type], done = clamp(Math.round(num(j.shots, 0)), 0, tries - 1);
+  // 舊存檔的 shots 連成功的炮都計，要減去
+  const missed = clamp(Math.round(num(j.shots, 0) - num((j as { hits?: unknown }).hits, 0)), 0, TRIES - 1);
   return {
     key: `job-${type}`, kind: o.kind!, n: clamp(Math.round(num(o.n, 1)), 1, 40), bounty: clamp(num(o.bounty, 20), 0, 1e6), from: String(o.from).slice(0, 20), text: String(o.text).slice(0, 80),
-    job: { type, need, tries, shots: done, hits: clamp(Math.round(num(j.hits, 0)), 0, Math.min(done, need - 1)), limit: clamp(num(j.limit, 100), 1, 1e4), tol: clamp(num(j.tol, 0), 0, 1), mass: clamp(num(j.mass, 0), 0, 10), wear: clamp(num(j.wear, 0), 0, 9), until: clamp(num(j.until, 0), 0, shots + 99) },
+    job: { type, shots: missed, limit: clamp(num(j.limit, 100), 1, 1e4), tol: clamp(num(j.tol, 0), 0, 1), mass: clamp(num(j.mass, 0), 0, 10), until: clamp(num(j.until, 0), 0, shots + 99) },
   };
 }
 function readBuild(x: { items?: unknown; slug?: Partial<Slug> } | null | undefined): Build {

@@ -103,8 +103,6 @@ h1 { font-size: 24px; font-weight: 900; line-height: 1.1; margin-right: auto; }
 #asks .client { background: #2f5f86; }
 #asks .alt { display: block; text-align: center; color: #fff; background: #b3341d; padding: 9px; }
 #asks .alt:hover { background: #97260f; }
-.lock { background: var(--deep); border-radius: 12px; padding: 14px; display: grid; gap: 10px; }
-.lock p { color: var(--soft); }
 .print { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 5px 0; }
 .print > b { font: 700 18px/1 var(--num); color: var(--copper); }
 .print .buy { min-width: 84px; padding: 0 8px; font-size: 16px; }
