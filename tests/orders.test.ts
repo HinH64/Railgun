@@ -193,6 +193,20 @@ describe('存檔', () => {
     expect(state.orders).toHaveLength(3);
     expect(state).toMatchObject({ money: 777, build: STRONG, jobs: {}, prints: [null, null, null] });
   });
+  it('存檔欠任何一個欄位都不會整份重開（第二、三版沒有 pick）', () => {
+    const full = { ...newGame(), best: after(9), money: 777, build: STRONG };
+    for (const key of Object.keys(full).filter((k) => !['version', 'money', 'build'].includes(k))) {
+      const { state } = load(JSON.stringify({ ...full, [key]: undefined }));
+      expect(state.money, key).toBe(777);
+      expect(state.build, key).toEqual(STRONG);
+    }
+    for (const version of [2, 3]) {
+      const build = version === 3 ? STRONG : { parts: { cap: 'rack', rail: 'bolted', projectile: 'mild' }, qty: { cap: 2, rail: 2 }, slug: { length: 0.1, diameter: 0.01 } };
+      const { state } = load(JSON.stringify({ version, money: 777, build, best: { can: 1, wood: 1 }, health: 0.5, shots: 9 }));
+      expect(state).toMatchObject({ money: 777, health: 0.5 });
+      expect(state.build.items.cap).toEqual({ rack: version === 3 ? 3 : 2 });
+    }
+  });
   it('亂寫的訂單和藍圖不會令遊戲壞掉', () => {
     const bad = { ...newGame(), orders: [null, 7, { kind: 'nope', job: { type: 'speed' } }, { kind: 'visitor', job: { type: 'burst' } }, { kind: 'butt', n: 'x', job: { type: 'burst', shots: 1e9, limit: null } }], prints: [5, { build: { items: { cap: { nope: 1 } } } }], jobs: { speed: 'x' } };
     const { state } = load(JSON.stringify(bad));

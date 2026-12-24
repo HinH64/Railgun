@@ -41,7 +41,7 @@ export const askAt = (i: number): Ask => {
   const n = i - ASKS.length + 4;
   return ask('armour', n, Math.round((125000 * 1.35 ** (n - 3)) / 1000) * 1000, '全網', `${n} 塊戰艦裝甲。全網等緊你`);
 };
-export const isKey = (k: string) => k === 'encore' || k.startsWith('job-') || k === VISITOR.key || ASKS.some((a) => a.key === k) || /^armourx\d+$/.test(k);
+export const isKey = (k: unknown): k is string => typeof k === 'string' && (k === 'encore' || k.startsWith('job-') || k === VISITOR.key || ASKS.some((a) => a.key === k) || /^armourx\d+$/.test(k));
 
 const NEXT = 3;
 const VISITOR_FROM = 12;
